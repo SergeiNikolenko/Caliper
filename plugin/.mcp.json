@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "caliper": {
+      "title": "Caliper",
+      "description": "Local 3D CAD and print viewer workspace for Codex.",
+      "icons": [
+        {
+          "src": "./assets/composer-icon.svg",
+          "mimeType": "image/svg+xml",
+          "sizes": [
+            "any"
+          ]
+        }
+      ],
+      "cwd": ".",
+      "command": "./bin/caliper-mcp-launcher",
+      "args": [
+        "--stdio"
+      ]
+    }
+  }
+}

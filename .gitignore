@@ -1,0 +1,11 @@
+node_modules/
+web/node_modules/
+web/dist/
+plugin/bin/caliper-mcp
+plugin/assets/workspace.html
+plugin/assets/wasm/
+.DS_Store
+*.log
+coverage/
+work/
+dist/

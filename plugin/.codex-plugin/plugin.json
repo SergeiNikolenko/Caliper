@@ -1,0 +1,65 @@
+{
+  "name": "caliper",
+  "version": "0.1.0",
+  "description": "Local 3D, CAD, Blender, USD, 3D-printing, scan, voxel, and Bazis-Mebelshchik furniture viewer for Codex: inspect BLEND, STL, 3MF, AMF, G-code/BGCode layers, OBJ, GLB/GLTF/VRM (Draco+Meshopt), USDZ/USD, ABC, PLY, STEP/IGES/BREP, Rhino 3DM, DXF/DAE/KMZ/WRL/X3D/FBX/3DS/LWO/OFF/VTK/VOX/PCD/PTS/BVH, and Bazis scripts/cutlists in a native side pane.",
+  "author": {
+    "name": "Sergei Nikolenko",
+    "url": "https://github.com/SergeiNikolenko/Caliper"
+  },
+  "homepage": "https://github.com/SergeiNikolenko/Caliper",
+  "repository": "https://github.com/SergeiNikolenko/Caliper",
+  "license": "MIT",
+  "keywords": [
+    "caliper",
+    "3d-viewer",
+    "cad",
+    "blender",
+    "usd",
+    "usdz",
+    "rhino3dm",
+    "3d-printing",
+    "stl",
+    "3mf",
+    "gcode",
+    "bgcode",
+    "step",
+    "glb",
+    "dxf",
+    "bambu",
+    "bazis",
+    "furniture",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Caliper",
+    "shortDescription": "Universal 3D, Blender, CAD & print viewer",
+    "longDescription": "Inspect Blender (.blend), Apple/Pixar USD (.usdz/.usd/.usda/.usdc), Alembic (.abc), Draco/Meshopt GLB/GLTF/VRM, 3MF (Bambu/Orca/Prusa plates, bed substrates, filament usage, and embedded G-code layer preview), AMF, G-code & Binary G-code (.bgcode), STL, OBJ/MTL, PLY, STEP/IGES/BREP, Rhino 3DM, DXF, DAE/KMZ, WRL/X3D, FBX, 3DS, LWO, OFF, VTK, MagicaVoxel VOX, PCD/PTS point clouds, BVH skeletons, and Bazis-Mebelshchik furniture scripts/XML/cutlists right inside Codex.",
+    "developerName": "Sergei Nikolenko",
+    "category": "Engineering & Design",
+    "capabilities": [
+      "Interactive",
+      "Read"
+    ],
+    "websiteURL": "https://github.com/SergeiNikolenko/Caliper",
+    "privacyPolicyURL": "https://github.com/SergeiNikolenko/Caliper/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/SergeiNikolenko/Caliper/blob/main/TERMS.md",
+    "defaultPrompt": [
+      "Open the 3MF print plate in Caliper and inspect layers, build plate fit, and filament usage",
+      "Measure the mounting hole diameter in this STL",
+      "Open this Blender .blend or USDZ scene in Caliper and inspect parts, materials, and dimensions"
+    ],
+    "brandColor": "#1A1C1F",
+    "composerIcon": "./assets/composer-icon.svg",
+    "logo": "./assets/logo.svg",
+    "logoDark": "./assets/logo-dark.svg",
+    "screenshots": [
+      "./assets/screenshots/01-partd-3mf-light.png",
+      "./assets/screenshots/02-partd-layers-dark.png",
+      "./assets/screenshots/03-blender-scene-light.png",
+      "./assets/screenshots/04-blender-scene-dark.png"
+    ],
+    "supportURL": "https://github.com/SergeiNikolenko/Caliper/issues"
+  }
+}

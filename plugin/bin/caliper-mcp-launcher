@@ -1,0 +1,266 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+PLUGIN_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo "caliper-mcp: shasum or sha256sum is required for integrity verification" >&2
+    exit 1
+  fi
+}
+
+VERSION="0.1.0"
+MANIFEST="$PLUGIN_DIR/.codex-plugin/plugin.json"
+if [ -f "$MANIFEST" ]; then
+  PARSED_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
+  if [ -n "$PARSED_VER" ]; then VERSION="$PARSED_VER"; fi
+fi
+
+OS_RAW="$(uname -s)"
+ARCH_RAW="$(uname -m)"
+case "$OS_RAW" in
+  Darwin) OS="darwin" ;;
+  Linux) OS="linux" ;;
+  *) echo "caliper-mcp: unsupported OS $OS_RAW" >&2; exit 1 ;;
+esac
+case "$ARCH_RAW" in
+  arm64|aarch64) ARCH="arm64" ;;
+  x86_64|amd64) ARCH="amd64" ;;
+  *) echo "caliper-mcp: unsupported architecture $ARCH_RAW" >&2; exit 1 ;;
+esac
+
+TARBALL="caliper-v${VERSION}-${OS}-${ARCH}.tar.gz"
+BIN_KEY="bin:${OS}-${ARCH}"
+CHECKSUMS="$SCRIPT_DIR/checksums.txt"
+if [ ! -f "$CHECKSUMS" ]; then
+  echo "caliper-mcp: missing checksums.txt; run bash scripts/build-release.sh to build locally" >&2
+  exit 1
+fi
+EXPECTED_SHA="$(awk -v f="$TARBALL" '$2 == f || $2 == ("*" f) { print $1; exit }' "$CHECKSUMS")"
+EXPECTED_BIN_SHA="$(awk -v f="$BIN_KEY" '$2 == f { print $1; exit }' "$CHECKSUMS")"
+if [ -z "$EXPECTED_SHA" ] || [ -z "$EXPECTED_BIN_SHA" ]; then
+  echo "caliper-mcp: missing pinned SHA-256 entries for $TARBALL" >&2
+  exit 1
+fi
+
+verify_tree() {
+  bin_p="$1"
+  assets_p="$2"
+  [ -x "$bin_p" ] || return 1
+  [ -f "$assets_p/workspace.html" ] || return 1
+  [ "$(sha256_file "$bin_p")" = "$EXPECTED_BIN_SHA" ] || return 1
+  [ -z "$(find "$assets_p" -type l 2>/dev/null)" ] || return 1
+  expected_assets=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *"  asset:"*)
+        expected_assets=$((expected_assets + 1))
+        want_sha="${line%% *}"
+        rel="${line#*  asset:}"
+        [ -f "$assets_p/$rel" ] || return 1
+        [ "$(sha256_file "$assets_p/$rel")" = "$want_sha" ] || return 1
+        ;;
+    esac
+  done < "$CHECKSUMS"
+  actual_assets="$(find "$assets_p" -type f ! -name '.DS_Store' | wc -l | tr -d '[:space:]')"
+  [ "$actual_assets" = "$expected_assets" ] || return 1
+  return 0
+}
+
+# Verified local bundled installation (fail-closed if local binary is present but fails integrity check)
+if [ -e "$SCRIPT_DIR/caliper-mcp" ]; then
+  if verify_tree "$SCRIPT_DIR/caliper-mcp" "$PLUGIN_DIR/assets"; then
+    exec "$SCRIPT_DIR/caliper-mcp" --assets-dir "$PLUGIN_DIR/assets" "$@"
+  fi
+  echo "caliper-mcp: local bundled binary or assets failed SHA-256 verification" >&2
+  exit 1
+fi
+
+SHORT_SHA="$(printf '%s' "$EXPECTED_SHA" | cut -c1-16)"
+CACHE_PARENT="${XDG_CACHE_HOME:-$HOME/.cache}/caliper"
+CACHE_BASE="$CACHE_PARENT/v${VERSION}-${OS}-${ARCH}-${SHORT_SHA}"
+CACHED_BIN="$CACHE_BASE/bin/caliper-mcp"
+CACHED_ASSETS="$CACHE_BASE/assets"
+
+verify_installed() {
+  [ -f "$CACHE_BASE/.verified" ] && verify_tree "$CACHED_BIN" "$CACHED_ASSETS"
+}
+
+if verify_installed; then
+  exec "$CACHED_BIN" --assets-dir "$CACHED_ASSETS" "$@"
+fi
+
+mkdir -p "$CACHE_PARENT"
+chmod 700 "$CACHE_PARENT" 2>/dev/null || true
+LOCK_DIR="$CACHE_PARENT/.lock-v${VERSION}-${OS}-${ARCH}-${SHORT_SHA}"
+REAP_DIR="$CACHE_PARENT/.reap-v${VERSION}-${OS}-${ARCH}-${SHORT_SHA}"
+OWNER_ID="$$:$(date +%s):$(awk 'BEGIN{srand(); printf "%d", rand()*1000000000}')"
+OWNER_TMP="$CACHE_PARENT/.owner.$$"
+LOCK_HELD=0
+OWNER_PUBLISHED=0
+REAP_HELD=0
+STAGE=""
+cleanup() {
+  if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
+    rm -rf "$STAGE" 2>/dev/null || true
+  fi
+  rm -f "$OWNER_TMP" 2>/dev/null || true
+  if [ "$REAP_HELD" = "1" ]; then
+    rm -rf "$REAP_DIR" 2>/dev/null || true
+    REAP_HELD=0
+  fi
+  if [ "$LOCK_HELD" = "1" ]; then
+    cur_owner="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
+    if [ "$OWNER_PUBLISHED" = "1" ]; then
+      if [ "$cur_owner" = "$OWNER_ID" ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+      fi
+    elif [ ! -f "$LOCK_DIR/owner" ]; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+    LOCK_HELD=0
+    OWNER_PUBLISHED=0
+  fi
+}
+on_signal() {
+  cleanup
+  exit 130
+}
+trap cleanup EXIT
+trap on_signal INT TERM
+
+# Acquire atomic per-digest lock with serialized stale-lock recovery (never steals live locks)
+waited=0
+missing_owner_polls=0
+reap_stuck_polls=0
+printf '%s\n' "$OWNER_ID" > "$OWNER_TMP"
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  need_reap=0
+  if [ -f "$LOCK_DIR/owner" ]; then
+    missing_owner_polls=0
+    owner_line="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
+    owner_pid="${owner_line%%:*}"
+    case "$owner_pid" in
+      ""|*[!0-9]*) need_reap=1 ;;
+      *) if ! kill -0 "$owner_pid" 2>/dev/null; then need_reap=1; fi ;;
+    esac
+  elif [ -d "$LOCK_DIR" ]; then
+    missing_owner_polls=$((missing_owner_polls + 1))
+    if [ "$missing_owner_polls" -ge 6 ]; then
+      need_reap=1
+    fi
+  else
+    missing_owner_polls=0
+  fi
+  if [ "$need_reap" = "1" ]; then
+    if mkdir "$REAP_DIR" 2>/dev/null; then
+      REAP_HELD=1
+      reap_stuck_polls=0
+      still_stale=0
+      if [ -f "$LOCK_DIR/owner" ]; then
+        recheck_line="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
+        recheck_pid="${recheck_line%%:*}"
+        case "$recheck_pid" in
+          ""|*[!0-9]*) still_stale=1 ;;
+          *) if ! kill -0 "$recheck_pid" 2>/dev/null; then still_stale=1; fi ;;
+        esac
+      elif [ -d "$LOCK_DIR" ] && [ "$missing_owner_polls" -ge 6 ]; then
+        sleep 0.2
+        if [ -d "$LOCK_DIR" ] && [ ! -f "$LOCK_DIR/owner" ]; then
+          still_stale=1
+        fi
+      fi
+      if [ "$still_stale" = "1" ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+        missing_owner_polls=0
+      fi
+      rm -rf "$REAP_DIR" 2>/dev/null || true
+      REAP_HELD=0
+      if [ "$still_stale" = "1" ]; then
+        continue
+      fi
+    elif [ -d "$REAP_DIR" ]; then
+      reap_stuck_polls=$((reap_stuck_polls + 1))
+      if [ "$reap_stuck_polls" -ge 10 ]; then
+        rm -rf "$REAP_DIR" 2>/dev/null || true
+        reap_stuck_polls=0
+      fi
+    fi
+  fi
+  waited=$((waited + 1))
+  if [ "$waited" -ge 120 ]; then
+    echo "caliper-mcp: timed out waiting for cache install lock" >&2
+    exit 1
+  fi
+  sleep 0.5
+done
+LOCK_HELD=1
+mv -f "$OWNER_TMP" "$LOCK_DIR/owner"
+OWNER_PUBLISHED=1
+
+# Re-check inside lock in case a concurrent launcher already completed installation
+if verify_installed; then
+  cleanup
+  trap - EXIT INT TERM
+  exec "$CACHED_BIN" --assets-dir "$CACHED_ASSETS" "$@"
+fi
+
+STAGE="$(mktemp -d "$CACHE_PARENT/.stage-v${VERSION}-${OS}-${ARCH}.XXXXXX")"
+
+URL="https://github.com/SergeiNikolenko/Caliper/releases/download/v${VERSION}/${TARBALL}"
+ARCHIVE="$STAGE/$TARBALL"
+
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL --proto "=https" --tlsv1.2 "$URL" -o "$ARCHIVE"
+elif command -v wget >/dev/null 2>&1; then
+  wget -qO "$ARCHIVE" "$URL"
+else
+  echo "caliper-mcp: curl or wget is required to download release artifacts" >&2
+  exit 1
+fi
+
+ACTUAL_SHA="$(sha256_file "$ARCHIVE")"
+if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+  echo "caliper-mcp: SHA-256 verification failed for $TARBALL" >&2
+  exit 1
+fi
+
+CONTENT="$STAGE/content"
+mkdir -p "$CONTENT"
+tar -xzf "$ARCHIVE" -C "$CONTENT"
+if [ ! -f "$CONTENT/bin/caliper-mcp" ] || [ ! -f "$CONTENT/assets/workspace.html" ]; then
+  echo "caliper-mcp: incomplete release archive $TARBALL" >&2
+  exit 1
+fi
+chmod +x "$CONTENT/bin/caliper-mcp"
+if ! verify_tree "$CONTENT/bin/caliper-mcp" "$CONTENT/assets"; then
+  echo "caliper-mcp: extracted binary or assets failed SHA-256 verification for $TARBALL" >&2
+  exit 1
+fi
+printf '%s\n' "$EXPECTED_BIN_SHA" > "$CONTENT/.verified"
+
+# Exclusive lock guarantees CACHE_BASE cannot exist during mv (zero nesting or concurrent repair races)
+if [ -e "$CACHE_BASE" ]; then
+  STALE="$CACHE_PARENT/.stale-v${VERSION}-${OS}-${ARCH}.$$"
+  mv "$CACHE_BASE" "$STALE"
+  mv "$CONTENT" "$CACHE_BASE"
+  rm -rf "$STALE" 2>/dev/null || true
+else
+  mv "$CONTENT" "$CACHE_BASE"
+fi
+
+# Clean up staging and release lock explicitly before exec (exec bypasses shell EXIT traps)
+cleanup
+trap - EXIT INT TERM
+
+if ! verify_installed; then
+  echo "caliper-mcp: cached installation failed integrity verification" >&2
+  exit 1
+fi
+exec "$CACHED_BIN" --assets-dir "$CACHED_ASSETS" "$@"
