@@ -22,7 +22,7 @@ import (
 const (
 	ServerName        = "caliper"
 	ServerTitle       = "Caliper"
-	ServerVersion     = "0.1.0"
+	ServerVersion     = "0.1.1"
 	WorkspaceURI      = "ui://caliper/workspace-v1.html"
 	ResourceMimeType  = "text/html;profile=mcp-app"
 	maxStdioLineBytes = 16 << 20
@@ -453,7 +453,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "caliper.control_viewer",
 			"title":       "Control Caliper Viewer",
-			"description": "Control a mounted Caliper 3D workspace: open_files, replace_file, reload_file, activate_tab, close_tab, close_other_tabs, close_all_tabs, move_tab, set_display_mode, set_view_preset, set_camera, reset_camera, fit_view, set_projection, set_shading, set_overlays, set_section, set_explode, set_part_visibility, set_plate, or capture_scene (explicitly returns a PNG image to the conversation).",
+			"description": "Control a mounted Caliper 3D workspace: open_files, replace_file, reload_file, activate_tab, close_tab, close_other_tabs, close_all_tabs, move_tab, set_display_mode, set_view_preset, set_camera, reset_camera, fit_view, set_projection, set_shading, set_overlays, set_section, set_explode, set_part_visibility, select_part, set_plate, set_view_mode, set_layer, set_gcode_options, or capture_scene (explicitly returns a PNG image to the conversation).",
 			"annotations": baseAnn,
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -470,7 +470,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 									"close_other_tabs", "close_all_tabs", "move_tab", "set_display_mode",
 									"set_view_preset", "set_camera", "reset_camera", "fit_view",
 									"set_projection", "set_shading", "set_overlays", "set_section",
-									"set_explode", "set_part_visibility", "set_plate", "set_view_mode", "set_layer", "set_gcode_options", "capture_scene",
+									"set_explode", "set_part_visibility", "select_part", "set_plate", "set_view_mode", "set_layer", "set_gcode_options", "capture_scene",
 								},
 							},
 						},

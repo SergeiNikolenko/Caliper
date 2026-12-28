@@ -2,6 +2,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useRef } from 'react';
 import type { AppTarget, DocumentDescriptor } from '../types';
+import { AnnotateToggle } from './AnnotationLayer';
 import { ChevronRightIcon, CloseIcon, FolderIcon, PlusIcon, RefreshIcon } from './AtlasIcons';
 
 interface TabStripProps {
@@ -10,6 +11,9 @@ interface TabStripProps {
   activeTabId: string | null;
   openWithApps: AppTarget[];
   openWithSupported: boolean;
+  annotating: boolean;
+  canAnnotate: boolean;
+  onToggleAnnotate: () => void;
   onActivate: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onCloseOthers: (tabId: string) => void;
@@ -28,6 +32,9 @@ export function TabStrip({
   activeTabId,
   openWithApps,
   openWithSupported,
+  annotating,
+  canAnnotate,
+  onToggleAnnotate,
   onActivate,
   onClose,
   onCloseOthers,
@@ -51,7 +58,8 @@ export function TabStrip({
   };
 
   return (
-    <nav className="caliper-tabstrip" aria-label="Open 3D models" role="tablist">
+    <header className="caliper-topbar">
+      <nav className="caliper-tabstrip" aria-label="Open 3D models" role="tablist">
       {tabs.map((tab, index) => {
         const active = tab.id === activeTabId;
         const hasDiskPath = Boolean(tab.path && !tab.localBytes);
@@ -226,6 +234,15 @@ export function TabStrip({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
       ) : null}
-    </nav>
+      </nav>
+      <div className="caliper-topbar-actions">
+        <AnnotateToggle
+          active={annotating}
+          compact={tabs.length >= 6}
+          disabled={!canAnnotate}
+          onToggle={onToggleAnnotate}
+        />
+      </div>
+    </header>
   );
 }

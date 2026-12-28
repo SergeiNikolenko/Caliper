@@ -413,3 +413,96 @@ export interface PendingHostAction {
   actionId: string;
   action: Record<string, unknown>;
 }
+
+export type AnnotationGranularity = 'object' | 'point';
+
+export interface ScreenRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface ScreenPercentBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface CameraSnapshot {
+  position: [number, number, number];
+  target: [number, number, number];
+  up: [number, number, number];
+  projection: ProjectionMode;
+  orthoHalfHeight: number;
+}
+
+export interface AnnotationPartSummary {
+  id: string;
+  name: string;
+  dimensionsMm: [number, number, number];
+  material?: string;
+  color?: string;
+  plateId?: number;
+}
+
+export interface AnnotationTarget {
+  kind: 'object' | 'point' | 'region';
+  partId?: string;
+  partName?: string;
+  parts?: AnnotationPartSummary[];
+  dimensionsMm?: [number, number, number];
+  point3dMm?: [number, number, number];
+  normal?: [number, number, number];
+  overhangDeg?: number;
+  material?: string;
+  color?: string;
+  plateId?: number;
+  gcodeLayer?: number;
+  screenPercent: ScreenPercentBounds;
+  box?: ScreenRect;
+}
+
+export interface AnnotationItem {
+  id: number;
+  rect: ScreenRect;
+  pin: { x: number; y: number };
+  comment: string;
+  element: boolean;
+  target: AnnotationTarget;
+  camera: CameraSnapshot;
+  viewSignature: string;
+}
+
+export interface AnnotationImage {
+  data: string;
+  mimeType: string;
+}
+
+export interface HoverTargetInfo {
+  kind: 'object' | 'point';
+  partId: string | null;
+  label: string;
+  detail?: string;
+  rect: ScreenRect;
+  point?: { x: number; y: number };
+}
+
+export interface ModelContextContentBlock {
+  type: 'text' | 'image';
+  text?: string;
+  data?: string;
+  mimeType?: string;
+  annotations?: { audience?: string[] };
+  _meta?: Record<string, unknown>;
+}
+
+export interface ModelContextPayload {
+  content: ModelContextContentBlock[];
+  structuredContent?: Record<string, unknown>;
+  presentation?: {
+    composerAttachmentLayout: 'card';
+    composerLabel: string;
+  };
+}

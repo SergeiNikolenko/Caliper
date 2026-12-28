@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CaliperBridge, decodeBase64 } from './bridge/mcpBridge';
+import { AnnotationLayer, AnnotateToggle, type InitialDraftSeed } from './components/AnnotationLayer';
+import { buildSelectionModelContext, type AnnotationBatchPayload } from './components/annotationContext';
 import { AssemblyDrawer } from './components/AssemblyDrawer';
 import { CodexCapsule } from './components/CodexCapsule';
 import { EmptyState } from './components/EmptyState';
 import { RightRail } from './components/RightRail';
+import { SelectionBar } from './components/SelectionBar';
 import { TabStrip } from './components/TabStrip';
 import { ViewCube } from './components/ViewCube';
 import { formatManifoldText } from './engine/geometryMath';
@@ -193,6 +196,10 @@ export function App() {
   const [snapIndicator, setSnapIndicator] = useState<{ snapped: boolean; pos: [number, number] | null }>({ snapped: false, pos: null });
 
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+  const [annotating, setAnnotating] = useState(false);
+  const [annotationDraftCount, setAnnotationDraftCount] = useState(0);
+  const [viewSignature, setViewSignature] = useState('');
+  const [initialAnnotationSeed, setInitialAnnotationSeed] = useState<InitialDraftSeed | null>(null);
   const [activePlateId, setActivePlateId] = useState<number | null>(null);
   const [explodeAmount, setExplodeAmount] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('model');
@@ -320,6 +327,7 @@ export function App() {
         if (viewCubeRef.current) viewCubeRef.current.style.transform = matrixCss;
       },
       onPartSelected: (partId) => setSelectedPartId(partId),
+      onCameraChange: (sig) => setViewSignature(sig),
       onMeasurementsChange: (recs) => setMeasurements(recs),
       onProjectedLabelsChange: (labels) => setProjectedLabels(labels),
       onPendingMeasurePoints: (n) => setPendingPts(n),
@@ -977,6 +985,7 @@ export function App() {
     );
     const effectiveLayerCount = gcState?.layerCount || activeGcodeData?.layers.length || loaded?.threeMf?.layerCount || loaded?.print?.layerCount || 0;
     const effectiveLayer = gcState && gcState.layerCount > 0 ? gcState.layer : gcodeLayer;
+    const selectedPartObj = selectedPartId && loaded ? loaded.parts.find((p) => p.id === selectedPartId) || null : null;
     return {
       ready: sceneReady,
       displayMode,
@@ -989,6 +998,15 @@ export function App() {
       clipping,
       explodeAmount,
       selectedPartId,
+      selection: selectedPartObj ? {
+        partId: selectedPartObj.id,
+        partName: selectedPartObj.name,
+        dimensionsMm: selectedPartObj.dimensionsMm,
+        ...(selectedPartObj.material ? { material: selectedPartObj.material } : {}),
+        ...(typeof selectedPartObj.plateId === 'number' ? { plateId: selectedPartObj.plateId } : {}),
+      } : null,
+      annotating,
+      annotationDraftCount,
       activePlateId,
       compareMode,
       viewMode: gcState ? gcState.viewMode : viewMode,
@@ -1016,7 +1034,7 @@ export function App() {
       } : null,
       ...(loadError ? { error: sanitizePublicError(loadError) } : {}),
     };
-  }, [loadingMsg, loadError, tabs, activeDoc, loaded, displayMode, theme, activeTabId, shading, projection, overlays, clipping, explodeAmount, selectedPartId, activePlateId, compareMode, viewMode, gcodeLayer, activeGcodeData, measurements]);
+  }, [loadingMsg, loadError, tabs, activeDoc, loaded, displayMode, theme, activeTabId, shading, projection, overlays, clipping, explodeAmount, selectedPartId, annotating, annotationDraftCount, activePlateId, compareMode, viewMode, gcodeLayer, activeGcodeData, measurements]);
 
   const resolveActionTabId = useCallback((rawTabId: unknown): string | null => {
     const tabId = String(rawTabId || activeTabId || '');
@@ -1195,6 +1213,20 @@ export function App() {
           applyPartVisibility(partId, action.visible !== false);
           return { result: { ok: true } };
         }
+        case 'select_part': {
+          const curModel = loadedRef.current;
+          if (!curModel) return { error: 'No loaded model.' };
+          const partId = typeof action.partId === 'string' && action.partId.length > 0 ? action.partId : null;
+          if (partId !== null && !curModel.partObjects.has(partId)) {
+            return { error: `Part not found: ${partId}` };
+          }
+          engine?.selectPart(partId);
+          if (partId !== null && action.focus === true) {
+            engine?.focusPart(partId, false);
+          }
+          engine?.renderNow();
+          return { result: { ok: true, selectedPartId: partId } };
+        }
         case 'set_plate': {
           const curModel = loadedRef.current;
           if (!curModel) return { error: 'No loaded model.' };
@@ -1362,10 +1394,135 @@ export function App() {
   }, [hasServerSession, bridge, reconcileServerTabs]);
 
   useEffect(() => {
+    if (!activeDoc || !loaded || !selectedPartId) {
+      bridge.syncSelectionContext(null);
+      return;
+    }
+    const part = loaded.parts.find((p) => p.id === selectedPartId);
+    if (!part) {
+      bridge.syncSelectionContext(null);
+      return;
+    }
+    const partBounds = engineRef.current?.getPartWorldBounds(part.id) ?? null;
+    const payload = buildSelectionModelContext(activeDoc, part, {
+      bboxMinMm: partBounds?.min,
+      bboxMaxMm: partBounds?.max,
+      activePlateId,
+      gcodeLayer: viewMode === 'layers' ? gcodeLayer : null,
+    });
+    bridge.syncSelectionContext(payload);
+  }, [activeDoc, loaded, selectedPartId, activePlateId, viewMode, gcodeLayer, bridge]);
+
+  const toggleAnnotating = useCallback(() => {
+    if (!loaded) return;
+    setAnnotating((prev) => {
+      const next = !prev;
+      if (next && measureMode !== 'off') {
+        setMeasureMode('off');
+        engineRef.current?.setMeasureMode('off');
+      }
+      if (!next) {
+        engineRef.current?.setHoveredPart(null);
+      } else {
+        setViewSignature(engineRef.current?.getViewSignature() || '');
+      }
+      return next;
+    });
+  }, [loaded, measureMode]);
+
+  const startAnnotatingSelectedPart = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || !loaded || !selectedPartId) return;
+    const part = loaded.parts.find((p) => p.id === selectedPartId);
+    if (!part) return;
+    if (measureMode !== 'off') {
+      setMeasureMode('off');
+      engine.setMeasureMode('off');
+    }
+    const stageW = viewportHostRef.current?.clientWidth || 640;
+    const stageH = viewportHostRef.current?.clientHeight || 480;
+    const rect = engine.projectPartScreenRect(part.id) ?? {
+      left: Math.max(16, stageW * 0.35),
+      top: Math.max(16, stageH * 0.35),
+      width: Math.max(48, stageW * 0.3),
+      height: Math.max(48, stageH * 0.3),
+    };
+    const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+    const sig = engine.getViewSignature();
+    const cam = engine.getCameraSnapshot();
+    const bounds3d = engine.getPartWorldBounds(part.id);
+    const center3d: [number, number, number] | undefined = bounds3d
+      ? [
+          Math.round(((bounds3d.min[0] + bounds3d.max[0]) * 0.5) * 10) / 10,
+          Math.round(((bounds3d.min[1] + bounds3d.max[1]) * 0.5) * 10) / 10,
+          Math.round(((bounds3d.min[2] + bounds3d.max[2]) * 0.5) * 10) / 10,
+        ]
+      : undefined;
+    setViewSignature(sig);
+    setInitialAnnotationSeed({
+      key: Date.now(),
+      rect,
+      pin: { x: rect.left + rect.width, y: rect.top },
+      element: true,
+      target: {
+        kind: 'object',
+        partId: part.id,
+        partName: part.name,
+        dimensionsMm: part.dimensionsMm,
+        ...(center3d ? { point3dMm: center3d } : {}),
+        ...(part.material ? { material: part.material } : {}),
+        ...(part.color ? { color: part.color } : {}),
+        ...(typeof part.plateId === 'number' ? { plateId: part.plateId } : {}),
+        screenPercent: {
+          left: clampPct((rect.left / Math.max(stageW, 1)) * 100),
+          top: clampPct((rect.top / Math.max(stageH, 1)) * 100),
+          right: clampPct(((rect.left + rect.width) / Math.max(stageW, 1)) * 100),
+          bottom: clampPct(((rect.top + rect.height) / Math.max(stageH, 1)) * 100),
+        },
+        box: rect,
+      },
+      camera: cam,
+      viewSignature: sig,
+    });
+    setAnnotating(true);
+  }, [loaded, measureMode, selectedPartId]);
+
+  const handleSubmitAnnotationBatch = useCallback(async (batch: AnnotationBatchPayload): Promise<'attached' | 'copied'> => {
+    if (bridge.canPublishModelContext()) {
+      const count = await bridge.addAnnotationBatch(batch);
+      setAnnotationDraftCount(count);
+      return 'attached';
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(batch.text);
+      return 'copied';
+    }
+    throw new Error('Could not attach annotations or copy to clipboard.');
+  }, [bridge]);
+
+  const handleClearAnnotationDraft = useCallback(async () => {
+    await bridge.clearAnnotationDraft();
+    setAnnotationDraftCount(0);
+  }, [bridge]);
+
+  const handleConsumeInitialSeed = useCallback(() => setInitialAnnotationSeed(null), []);
+  const handleClearHover = useCallback(() => engineRef.current?.setHoveredPart(null), []);
+  const handleCloseAnnotating = useCallback(() => {
+    setAnnotating(false);
+    engineRef.current?.setHoveredPart(null);
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       const el = document.activeElement;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ev.key === '.') {
+        ev.preventDefault();
+        toggleAnnotating();
+        return;
+      }
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (annotating) return;
       const key = ev.key.toLowerCase();
       const engine = engineRef.current;
       if (!engine) return;
@@ -1439,7 +1596,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loaded, measureMode, activePanel, selectedPartId, projection, shading, applyIsolatePart, applyPartVisibility]);
+  }, [loaded, annotating, measureMode, activePanel, selectedPartId, projection, shading, applyIsolatePart, applyPartVisibility, toggleAnnotating]);
 
   const handleExportPNG = useCallback((transparent: boolean) => {
     const engine = engineRef.current;
@@ -1505,6 +1662,14 @@ export function App() {
 
   const isFullscreen = displayMode === 'fullscreen';
   const canReload = Boolean(activeDoc?.path && !activeDoc.localBytes && hasServerSession);
+  const selectedPart = useMemo(
+    () => (selectedPartId && loaded ? loaded.parts.find((p) => p.id === selectedPartId) || null : null),
+    [selectedPartId, loaded],
+  );
+  const isSelectedPartIsolated = useMemo(() => {
+    if (!selectedPart || !loaded || loaded.parts.length <= 1) return false;
+    return loaded.parts.every((p) => (p.id === selectedPart.id ? p.visible : !p.visible));
+  }, [selectedPart, loaded]);
 
   return (
     <div
@@ -1545,6 +1710,9 @@ export function App() {
           activeTabId={activeTabId}
           openWithApps={openWithApps}
           openWithSupported={openWithSupported}
+          annotating={annotating}
+          canAnnotate={Boolean(loaded)}
+          onToggleAnnotate={toggleAnnotating}
           onActivate={setActiveTabId}
           onClose={closeTab}
           onCloseOthers={closeOtherTabs}
@@ -1634,6 +1802,54 @@ export function App() {
               onPickLocalFile={() => fileInputRef.current?.click()}
               onOpenRecent={(p) => { void handleOpenRecent(p); }}
               onOpenExample={(ex) => { void handleOpenExample(ex); }}
+            />
+          ) : null}
+
+          {!isFullscreen && loaded ? (
+            <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 34 }}>
+              <AnnotateToggle active={annotating} floating onToggle={toggleAnnotating} />
+            </div>
+          ) : null}
+
+          {loaded && selectedPart && !annotating && measureMode === 'off' && viewMode !== 'layers' ? (
+            <SelectionBar
+              part={selectedPart}
+              totalParts={loaded.parts.length}
+              isIsolated={isSelectedPartIsolated}
+              onAnnotatePart={startAnnotatingSelectedPart}
+              onFocusPart={() => { engineRef.current?.focusPart(selectedPart.id, true); }}
+              onToggleIsolate={() => applyIsolatePart(isSelectedPartIsolated ? null : selectedPart.id)}
+              onClear={() => engineRef.current?.selectPart(null)}
+            />
+          ) : null}
+
+          {loaded && activeDoc ? (
+            <AnnotationLayer
+              active={annotating}
+              documentTitle={activeDoc.label}
+              sceneKey={activeDoc.id + ':' + (activeRevision || '')}
+              viewSignature={viewSignature}
+              draftCount={annotationDraftCount}
+              canAttachToChat={bridge.canPublishModelContext()}
+              canAttachImage={bridge.canPublishModelContextImage()}
+              initialSeed={initialAnnotationSeed}
+              onConsumeInitialSeed={handleConsumeInitialSeed}
+              onClose={handleCloseAnnotating}
+              onHoverAt={(cx, cy, gran) => {
+                const info = engineRef.current?.hoverAnnotationAt(cx, cy, gran) ?? null;
+                engineRef.current?.setHoveredPart(info?.partId ?? null);
+                return info;
+              }}
+              onClearHover={handleClearHover}
+              onInspectPoint={(cx, cy, gran) => engineRef.current!.inspectAnnotationAtPoint(cx, cy, gran)}
+              onInspectRegion={(rect) => engineRef.current!.inspectAnnotationRegion(rect)}
+              onGetCameraSnapshot={() => engineRef.current!.getCameraSnapshot()}
+              onRestoreCamera={(cam) => engineRef.current?.restoreCameraSnapshot(cam, true)}
+              onCaptureScreenshot={(marks) => engineRef.current?.captureAnnotatedImage(marks) ?? null}
+              onWheelPassthrough={(ev) => engineRef.current?.handleWheelEvent(ev)}
+              onPointerNavPassthrough={(ev) => engineRef.current?.startPointerNavigation(ev)}
+              onSubmitBatch={handleSubmitAnnotationBatch}
+              onClearChatDraft={handleClearAnnotationDraft}
             />
           ) : null}
 
@@ -1764,7 +1980,14 @@ export function App() {
                 engineRef.current?.setClipping(reset);
               }}
               measureMode={measureMode}
-              onMeasureModeChange={(m) => { setMeasureMode(m); engineRef.current?.setMeasureMode(m); }}
+              onMeasureModeChange={(m) => {
+                if (m !== 'off' && annotating) {
+                  setAnnotating(false);
+                  engineRef.current?.setHoveredPart(null);
+                }
+                setMeasureMode(m);
+                engineRef.current?.setMeasureMode(m);
+              }}
               measurements={measurements}
               onDeleteMeasurement={(id) => engineRef.current?.deleteMeasurement(id)}
               onClearMeasurements={() => engineRef.current?.clearMeasurements()}

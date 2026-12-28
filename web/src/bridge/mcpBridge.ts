@@ -2,10 +2,16 @@ import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables } from
 import type {
   AppTarget,
   DocumentDescriptor,
+  ModelContextPayload,
   PendingHostAction,
   RecentFileEntry,
   SessionAuth,
 } from '../types';
+import {
+  AnnotationImageUploadError,
+  buildDraftModelContext,
+  type AnnotationBatchPayload,
+} from '../components/annotationContext';
 
 const MAX_COMPANION_BYTES = 32 * 1024 * 1024;
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
@@ -124,6 +130,10 @@ export class CaliperBridge {
   private displayModeListener?: (mode: 'inline' | 'fullscreen', canToggle: boolean) => void;
   private lastInlineHeight = 0;
   private onPageHideBound?: (ev: PageTransitionEvent) => void;
+  private annotationBatches: AnnotationBatchPayload[] = [];
+  private annotationPending = false;
+  private lastContextSignature = '';
+  private contextQueue: Promise<void> = Promise.resolve();
 
   public isConnectedSession(): boolean {
     return this.session !== null && !this.closed;
@@ -135,6 +145,19 @@ export class CaliperBridge {
 
   public canPublishModelContext(): boolean {
     return Boolean(this.app?.getHostCapabilities()?.updateModelContext);
+  }
+
+  public canPublishModelContextImage(): boolean {
+    const cap = this.app?.getHostCapabilities()?.updateModelContext as { image?: boolean } | boolean | undefined;
+    return Boolean(typeof cap === 'object' && cap?.image);
+  }
+
+  public getAnnotationDraftCount(): number {
+    return this.annotationBatches.reduce((sum, b) => sum + b.itemCount, 0);
+  }
+
+  public ownsAnnotationContext(): boolean {
+    return this.annotationPending || this.annotationBatches.length > 0;
   }
 
   public onThemeChange(fn: (theme: 'light' | 'dark') => void): void {
@@ -208,7 +231,7 @@ export class CaliperBridge {
       };
     }
 
-    const app = new App({ name: 'caliper-workspace', version: '0.1.0' }, {}, { autoResize: false });
+    const app = new App({ name: 'caliper-workspace', version: '0.1.1' }, {}, { autoResize: false });
     this.app = app;
 
     app.onhostcontextchanged = (ctx) => this.applyHostContext(ctx);
@@ -667,13 +690,88 @@ export class CaliperBridge {
     void this.app.sendSizeChanged({ height }).catch(() => { this.lastInlineHeight = 0; });
   }
 
-  public async publishModelContext(text: string): Promise<void> {
+  public async publishModelContext(payload: string | ModelContextPayload): Promise<void> {
     if (!this.app || !this.app.getHostCapabilities()?.updateModelContext) {
       throw new Error('Host does not support sharing context to chat.');
     }
-    await this.app.updateModelContext({
-      content: [{ type: 'text', text, annotations: { audience: ['assistant'] } }],
-    });
+    const resolved: ModelContextPayload = typeof payload === 'string'
+      ? { content: [{ type: 'text', text: payload, annotations: { audience: ['assistant'] } }] }
+      : payload;
+    await this.app.updateModelContext(resolved as Parameters<App['updateModelContext']>[0]);
+  }
+
+  public syncSelectionContext(payload: ModelContextPayload | null): void {
+    if (!this.app || !this.app.getHostCapabilities()?.updateModelContext) return;
+    if (this.ownsAnnotationContext() || this.closed) return;
+    const next: ModelContextPayload = payload ?? { content: [] };
+    const sig = JSON.stringify(next);
+    if (sig === this.lastContextSignature) return;
+    const run = this.contextQueue.then(async () => {
+      if (this.closed || this.ownsAnnotationContext()) return;
+      await this.app!.updateModelContext(next as Parameters<App['updateModelContext']>[0]);
+      if (this.closed) {
+        await this.app!.updateModelContext({ content: [] }).catch(() => {});
+        return;
+      }
+      this.lastContextSignature = sig;
+    }).catch(() => {});
+    this.contextQueue = run;
+  }
+
+  public async addAnnotationBatch(batch: AnnotationBatchPayload): Promise<number> {
+    if (this.annotationPending) {
+      throw new Error('The draft is being updated. Try again shortly.');
+    }
+    if (this.closed) {
+      throw new Error('The workspace is closed.');
+    }
+    const cap = this.app?.getHostCapabilities()?.updateModelContext as { image?: boolean } | boolean | undefined;
+    if (!this.app || !cap) {
+      throw new Error('This chat cannot attach annotations. Your comments are saved.');
+    }
+    if (batch.image && !(typeof cap === 'object' && cap.image)) {
+      throw new AnnotationImageUploadError();
+    }
+    this.annotationPending = true;
+    try {
+      await this.contextQueue;
+      if (this.closed) throw new Error('The workspace is closed.');
+      const nextBatches = [...this.annotationBatches, batch];
+      const payload = buildDraftModelContext(nextBatches);
+      try {
+        const res = await this.app.updateModelContext(payload as Parameters<App['updateModelContext']>[0]) as { isError?: boolean } | undefined;
+        if (res?.isError) {
+          throw new Error('The chat could not update the draft. Your comments are saved.');
+        }
+      } catch (err) {
+        if (batch.image) throw new AnnotationImageUploadError(err);
+        throw err;
+      }
+      this.annotationBatches = nextBatches;
+      this.lastContextSignature = JSON.stringify(payload);
+      return this.getAnnotationDraftCount();
+    } finally {
+      this.annotationPending = false;
+    }
+  }
+
+  public async clearAnnotationDraft(): Promise<void> {
+    if (this.annotationPending) {
+      throw new Error('The draft is being updated. Try again shortly.');
+    }
+    if (!this.app || !this.app.getHostCapabilities()?.updateModelContext) {
+      this.annotationBatches = [];
+      return;
+    }
+    this.annotationPending = true;
+    try {
+      await this.contextQueue;
+      await this.app.updateModelContext({ content: [] });
+      this.annotationBatches = [];
+      this.lastContextSignature = JSON.stringify({ content: [] });
+    } finally {
+      this.annotationPending = false;
+    }
   }
 
   public async downloadArtifact(fileName: string, mimeType: string, bytes: Uint8Array): Promise<'host' | 'browser'> {
@@ -722,6 +820,10 @@ export class CaliperBridge {
     if (this.onPageHideBound) {
       window.removeEventListener('pagehide', this.onPageHideBound);
       this.onPageHideBound = undefined;
+    }
+    this.annotationBatches = [];
+    if (this.app && this.app.getHostCapabilities()?.updateModelContext) {
+      await this.app.updateModelContext({ content: [] }).catch(() => {});
     }
     if (this.session && (this.app || this.devMode)) {
       await this.exchange({ close: true }).catch(() => {});

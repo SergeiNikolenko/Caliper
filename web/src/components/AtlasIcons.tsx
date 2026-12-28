@@ -164,3 +164,72 @@ export function TrashIcon({ size = 13, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function AnnotateIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M3.5 9V7A3.5 3.5 0 0 1 7 3.5H9M15 3.5H17A3.5 3.5 0 0 1 20.5 7V9M3.5 15V17A3.5 3.5 0 0 0 7 20.5H9"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M12.2223 14.1998C11.789 12.9718 12.9717 11.7892 14.1997 12.2224L22.0006 14.9754C23.2684 15.4231 23.3907 17.1424 22.2537 17.783L22.1398 17.8417L19.3117 19.1617C19.2622 19.1847 19.2198 19.2204 19.1888 19.2646L19.1615 19.3118L17.8416 22.14C17.2547 23.3977 15.4374 23.3094 14.9753 22.0007L12.2223 14.1998ZM13.7874 13.3921C13.5418 13.3054 13.3053 13.5419 13.392 13.7875L16.1451 21.5878C16.2375 21.8494 16.6004 21.8671 16.7179 21.6156L18.0378 18.7875L18.1008 18.6664C18.2592 18.3925 18.4987 18.1726 18.7874 18.0379L21.6155 16.718C21.867 16.6006 21.8493 16.2377 21.5877 16.1452L13.7874 13.3921Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+export function CheckIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M5 12.5 9.5 17 19 7.5" />
+    </svg>
+  );
+}
+
+export function ImageIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor" stroke="none" />
+      <path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.12 0L6 19" />
+    </svg>
+  );
+}
+
+export function CompareIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M12 3v18" />
+      <path d="M8 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" />
+      <path d="M16 6h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3" />
+    </svg>
+  );
+}
+
+export function FocusIcon({ size = 14, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M3 8V5a2 2 0 0 1 2-2h3" />
+      <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+      <path d="M21 16v3a2 2 0 0 1-2 2h-3" />
+      <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+      <circle cx="12" cy="12" r="2.5" />
+    </svg>
+  );
+}
+
+export function IsolateIcon({ size = 14, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M12 3 4.5 7.3v9.4L12 21l7.5-4.3V7.3L12 3Z" />
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

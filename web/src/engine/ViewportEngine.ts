@@ -14,13 +14,19 @@ import {
 } from './viewportMath';
 import { disposeMaterialTree, disposeObjectTree } from '../loaders/loadModel';
 import type {
+  AnnotationGranularity,
+  AnnotationImage,
+  AnnotationPartSummary,
+  AnnotationTarget,
   BuildPlatePreset,
   BuildPlateSurface,
+  CameraSnapshot,
   CameraViewPreset,
   ClippingState,
   CompareMode,
   GcodeColorMode,
   GcodeToolpathData,
+  HoverTargetInfo,
   LoadedModel,
   MeasureMode,
   MeasurementRecord,
@@ -28,6 +34,8 @@ import type {
   OverlayState,
   ProjectedLabel,
   ProjectionMode,
+  ScreenPercentBounds,
+  ScreenRect,
   ShadingMode,
   TrackpadPreset,
   UpAxis,
@@ -37,6 +45,7 @@ import type {
 export interface ViewportCallbacks {
   onOrientationChange?: (matrixCss: string) => void;
   onPartSelected?: (partId: string | null) => void;
+  onCameraChange?: (viewSignature: string) => void;
   onMeasurementsChange?: (records: MeasurementRecord[]) => void;
   onProjectedLabelsChange?: (labels: ProjectedLabel[]) => void;
   onPendingMeasurePoints?: (count: number) => void;
@@ -165,6 +174,9 @@ export class ViewportEngine {
   private clipCapGroup = new THREE.Group();
   private compareOverlayGroup = new THREE.Group();
   private compareSidePivot = new THREE.Group();
+  private selectionHighlightGroup = new THREE.Group();
+  private hoverHighlightGroup = new THREE.Group();
+  private highlightEdgeCache = new Map<THREE.BufferGeometry, THREE.EdgesGeometry>();
 
   private loaded: LoadedModel | null = null;
   private comparisonLoaded: LoadedModel | null = null;
@@ -181,7 +193,9 @@ export class ViewportEngine {
   private plyPointSize = 3;
   private explodeAmount = 0;
   private selectedPartId: string | null = null;
+  private hoveredPartId: string | null = null;
   private activePlateId: number | null = null;
+  private lastEmittedViewSignature = '';
 
   private overlays: OverlayState = {
     grid: true,
@@ -307,6 +321,8 @@ export class ViewportEngine {
       this.edgeBandingGroup,
       this.compareOverlayGroup,
       this.overlayGroup,
+      this.selectionHighlightGroup,
+      this.hoverHighlightGroup,
       this.measureGroup,
     );
 
@@ -434,6 +450,7 @@ export class ViewportEngine {
     this.clearModelObjects();
     this.loaded = model;
     this.selectedPartId = null;
+    this.hoveredPartId = null;
     this.activePlateId = null;
     this.explodeAmount = 0;
     this.partVisibility.clear();
@@ -532,6 +549,10 @@ export class ViewportEngine {
     this.modelPivot.clear();
     this.clearGroupWithDispose(this.plyPointsGroup);
     this.clearGroupWithDispose(this.edgeLinesGroup);
+    this.clearGroupWithDispose(this.selectionHighlightGroup);
+    this.clearGroupWithDispose(this.hoverHighlightGroup);
+    for (const edgeGeo of this.highlightEdgeCache.values()) edgeGeo.dispose();
+    this.highlightEdgeCache.clear();
     this.clearGroupWithDispose(this.overhangGroup);
     this.clearGroupWithDispose(this.clipCapGroup);
     this.clearGroupWithDispose(this.gcodeGroup);
@@ -734,7 +755,7 @@ export class ViewportEngine {
       const baseEntry = loaded.baselineMaterials.get(obj);
       const isSelected = Boolean(this.selectedPartId && this.findPartId(obj) === this.selectedPartId);
       const emissive = isSelected ? new THREE.Color(0x0285ff) : new THREE.Color(0x000000);
-      const emissiveIntensity = isSelected ? 0.22 : 0;
+      const emissiveIntensity = isSelected ? 0.16 : 0;
 
       if (this.shading === 'normals') {
         obj.material = this.trackOverrideMaterial(
@@ -813,6 +834,92 @@ export class ViewportEngine {
         this.edgeLinesGroup.add(lines);
       }
     });
+    this.rebuildPartHighlightGroup(this.selectionHighlightGroup, this.selectedPartId, false);
+    this.rebuildPartHighlightGroup(this.hoverHighlightGroup, this.hoveredPartId, true);
+  }
+
+  private getCachedHighlightEdges(geom: THREE.BufferGeometry): THREE.EdgesGeometry | null {
+    const pos = geom.getAttribute('position');
+    if (!pos) return null;
+    const triCount = geom.index ? geom.index.count / 3 : pos.count / 3;
+    if (triCount > 180_000) return null;
+    const cached = this.highlightEdgeCache.get(geom);
+    if (cached) return cached;
+    const created = new THREE.EdgesGeometry(geom, 20);
+    this.highlightEdgeCache.set(geom, created);
+    return created;
+  }
+
+  private rebuildPartHighlightGroup(targetGroup: THREE.Group, partId: string | null, isHover: boolean): void {
+    this.clearGroupWithDispose(targetGroup);
+    if (!this.loaded || !partId || this.viewMode === 'layers') return;
+    const partRoot = this.loaded.partObjects.get(partId);
+    if (!partRoot || !this.isObjectChainVisible(partRoot)) return;
+    if (isHover && partId === this.selectedPartId) return;
+
+    const colorHex = isHover
+      ? (this.theme === 'dark' ? 0x60a5fa : 0x3b82f6)
+      : (this.theme === 'dark' ? 0x3b82f6 : 0x0285ff);
+    const planes = this.clipPlanes;
+    partRoot.updateWorldMatrix(true, true);
+
+    partRoot.traverse((child) => {
+      if (!(child instanceof THREE.Mesh) || !this.isObjectChainVisible(child)) return;
+      child.updateWorldMatrix(true, false);
+      const edgeGeo = this.getCachedHighlightEdges(child.geometry);
+      if (edgeGeo) {
+        const frontMat = new THREE.LineBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: isHover ? 0.68 : 0.92,
+          clippingPlanes: planes,
+        });
+        const front = new THREE.LineSegments(edgeGeo, frontMat);
+        front.userData.sharedGeometry = true;
+        front.applyMatrix4(child.matrixWorld);
+        front.renderOrder = isHover ? 940 : 950;
+        targetGroup.add(front);
+
+        if (!isHover) {
+          const ghostMat = new THREE.LineBasicMaterial({
+            color: colorHex,
+            transparent: true,
+            opacity: 0.22,
+            depthTest: false,
+            clippingPlanes: planes,
+          });
+          const ghost = new THREE.LineSegments(edgeGeo, ghostMat);
+          ghost.userData.sharedGeometry = true;
+          ghost.applyMatrix4(child.matrixWorld);
+          ghost.renderOrder = 949;
+          targetGroup.add(ghost);
+        }
+      } else {
+        const box = new THREE.Box3().setFromObject(child);
+        if (!box.isEmpty()) {
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+          const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z));
+          const boxMat = new THREE.LineBasicMaterial({
+            color: colorHex,
+            transparent: true,
+            opacity: isHover ? 0.65 : 0.85,
+          });
+          const frame = new THREE.LineSegments(boxGeo, boxMat);
+          frame.position.copy(center);
+          frame.renderOrder = 950;
+          targetGroup.add(frame);
+        }
+      }
+    });
+  }
+
+  public setHoveredPart(partId: string | null): void {
+    if (this.hoveredPartId === partId) return;
+    this.hoveredPartId = partId;
+    this.rebuildPartHighlightGroup(this.hoverHighlightGroup, partId, true);
   }
 
   private findPartId(obj: THREE.Object3D): string | null {
@@ -1439,6 +1546,427 @@ export class ViewportEngine {
     this.callbacks.onPartSelected?.(partId);
   }
 
+  private frameBox(box: THREE.Box3, padding: number, animate: boolean): void {
+    const center = new THREE.Vector3();
+    const sphere = new THREE.Sphere();
+    box.getCenter(center);
+    box.getBoundingSphere(sphere);
+    const radius = Math.max(sphere.radius, 1);
+    const cam = this.activeCamera;
+    const dir = new THREE.Vector3().subVectors(cam.position, this.target);
+    if (dir.lengthSq() < 1e-6) dir.set(1, -1, 0.78);
+    dir.normalize();
+    const { dist, orthoHalfHeight } = computeFitDistance(radius, this.perspCamera.fov, this.perspCamera.aspect, padding);
+    const toPos = center.clone().addScaledVector(dir, dist);
+    this.flyTo(toPos, center, this.navMode === 'turntable' ? this.worldUp : cam.up.clone(), orthoHalfHeight, animate);
+  }
+
+  private raycastVisibleModel(ndc: THREE.Vector2): THREE.Intersection[] {
+    this.raycaster.setFromCamera(ndc, this.activeCamera);
+    return this.raycaster.intersectObject(this.modelPivot, true).filter((h) => {
+      if (this.isPointClipped(h.point)) return false;
+      return h.object instanceof THREE.Mesh && this.isObjectChainVisible(h.object);
+    });
+  }
+
+  public focusPart(partId: string, animate: boolean): boolean {
+    const obj = this.loaded?.partObjects.get(partId);
+    if (!obj) return false;
+    obj.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) return false;
+    this.frameBox(box, 1.32, animate);
+    return true;
+  }
+
+  public getPartWorldBounds(partId: string): { min: [number, number, number]; max: [number, number, number] } | null {
+    const obj = this.loaded?.partObjects.get(partId);
+    if (!obj) return null;
+    obj.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) return null;
+    const r1 = (n: number) => Math.round(n * 10) / 10;
+    return {
+      min: [r1(box.min.x), r1(box.min.y), r1(box.min.z)],
+      max: [r1(box.max.x), r1(box.max.y), r1(box.max.z)],
+    };
+  }
+
+  public getCameraSnapshot(): CameraSnapshot {
+    const cam = this.activeCamera;
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    return {
+      position: [r3(cam.position.x), r3(cam.position.y), r3(cam.position.z)],
+      target: [r3(this.target.x), r3(this.target.y), r3(this.target.z)],
+      up: [r3(cam.up.x), r3(cam.up.y), r3(cam.up.z)],
+      projection: this.projection,
+      orthoHalfHeight: r3(this.orthoHalfHeight),
+    };
+  }
+
+  public restoreCameraSnapshot(snap: CameraSnapshot, animate = true): void {
+    if (snap.projection !== this.projection) {
+      this.setProjection(snap.projection);
+    }
+    this.flyTo(
+      new THREE.Vector3(...snap.position),
+      new THREE.Vector3(...snap.target),
+      new THREE.Vector3(...snap.up).normalize(),
+      snap.orthoHalfHeight,
+      animate,
+    );
+  }
+
+  public getViewSignature(): string {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const cam = this.activeCamera;
+    const q = (n: number) => Math.round(n * 10);
+    return [
+      w, h, this.projection,
+      q(cam.position.x), q(cam.position.y), q(cam.position.z),
+      q(this.target.x), q(this.target.y), q(this.target.z),
+      q(cam.up.x * 10), q(cam.up.y * 10), q(cam.up.z * 10),
+      this.projection === 'orthographic' ? q(this.orthoHalfHeight) : 0,
+    ].join(',');
+  }
+
+  private computeScreenPercent(rect: ScreenRect): ScreenPercentBounds {
+    const w = Math.max(this.container.clientWidth, 1);
+    const h = Math.max(this.container.clientHeight, 1);
+    const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+    return {
+      left: clampPct((rect.left / w) * 100),
+      top: clampPct((rect.top / h) * 100),
+      right: clampPct(((rect.left + rect.width) / w) * 100),
+      bottom: clampPct(((rect.top + rect.height) / h) * 100),
+    };
+  }
+
+  public projectPartScreenRect(partId: string): ScreenRect | null {
+    const partRoot = this.loaded?.partObjects.get(partId);
+    if (!partRoot || !this.isObjectChainVisible(partRoot)) return null;
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (w <= 0 || h <= 0) return null;
+    const viewW = this.isSplitCompare() ? Math.floor(w / 2) : w;
+    this.activeCamera.updateMatrixWorld();
+    partRoot.updateWorldMatrix(true, true);
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let projectedCount = 0;
+    const pt = new THREE.Vector3();
+
+    partRoot.traverse((child) => {
+      if (!(child instanceof THREE.Mesh) || !this.isObjectChainVisible(child)) return;
+      const pos = child.geometry.getAttribute('position');
+      if (!pos || pos.count === 0) return;
+      child.updateWorldMatrix(true, false);
+      const step = Math.max(1, Math.floor(pos.count / 2048));
+      for (let i = 0; i < pos.count; i += step) {
+        pt.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld);
+        if (this.isPointClipped(pt)) continue;
+        pt.project(this.activeCamera);
+        if (pt.z < -1 || pt.z > 1) continue;
+        const sx = (pt.x * 0.5 + 0.5) * viewW;
+        const sy = (-pt.y * 0.5 + 0.5) * h;
+        if (sx < minX) minX = sx;
+        if (sx > maxX) maxX = sx;
+        if (sy < minY) minY = sy;
+        if (sy > maxY) maxY = sy;
+        projectedCount++;
+      }
+    });
+
+    if (projectedCount === 0 || !Number.isFinite(minX)) return null;
+    const pad = 4;
+    const left = Math.max(4, Math.min(viewW - 20, minX - pad));
+    const top = Math.max(4, Math.min(h - 20, minY - pad));
+    const right = Math.max(left + 16, Math.min(viewW - 4, maxX + pad));
+    const bottom = Math.max(top + 16, Math.min(h - 4, maxY + pad));
+    return { left, top, width: right - left, height: bottom - top };
+  }
+
+  private pickDetailedHit(clientX: number, clientY: number): {
+    point: THREE.Vector3;
+    normal: THREE.Vector3 | null;
+    overhangDeg: number | null;
+    partId: string | null;
+    localX: number;
+    localY: number;
+  } | null {
+    if (!this.loaded || this.viewMode === 'layers') return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const region = mapClientToViewport(clientX, clientY, rect, this.isSplitCompare());
+    if (region.side !== 'primary') return null;
+    const hits = this.raycastVisibleModel(region.ndc);
+    if (hits.length === 0) return null;
+    const hit = hits[0];
+    const partId = this.findPartId(hit.object);
+    let worldNormal: THREE.Vector3 | null = null;
+    let overhangDeg: number | null = null;
+    if (hit.face && hit.object instanceof THREE.Mesh) {
+      const normalMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+      worldNormal = hit.face.normal.clone().applyMatrix3(normalMat).normalize();
+      const upDot = worldNormal.dot(this.worldUp);
+      if (upDot < -0.01) {
+        overhangDeg = Math.round((Math.acos(THREE.MathUtils.clamp(-upDot, -1, 1)) * 180) / Math.PI);
+        overhangDeg = Math.max(0, 90 - overhangDeg);
+      } else {
+        overhangDeg = 0;
+      }
+    }
+    return {
+      point: hit.point.clone(),
+      normal: worldNormal,
+      overhangDeg,
+      partId,
+      localX: clientX - rect.left,
+      localY: clientY - rect.top,
+    };
+  }
+
+  public hoverAnnotationAt(clientX: number, clientY: number, granularity: AnnotationGranularity): HoverTargetInfo | null {
+    const hit = this.pickDetailedHit(clientX, clientY);
+    if (!hit) return null;
+    const part = hit.partId ? this.loaded?.parts.find((p) => p.id === hit.partId) : undefined;
+    const r1 = (n: number) => Math.round(n * 10) / 10;
+    if (granularity === 'object' && part) {
+      const box = this.projectPartScreenRect(part.id);
+      if (box) {
+        return {
+          kind: 'object',
+          partId: part.id,
+          label: part.name,
+          detail: part.dimensionsMm[0] + ' × ' + part.dimensionsMm[1] + ' × ' + part.dimensionsMm[2] + ' mm',
+          rect: box,
+        };
+      }
+    }
+    const size = 16;
+    return {
+      kind: 'point',
+      partId: part?.id ?? null,
+      label: part?.name || 'Surface point',
+      detail: 'X ' + r1(hit.point.x) + ' · Y ' + r1(hit.point.y) + ' · Z ' + r1(hit.point.z) + ' mm',
+      rect: { left: hit.localX - size / 2, top: hit.localY - size / 2, width: size, height: size },
+      point: { x: hit.localX, y: hit.localY },
+    };
+  }
+
+  public inspectAnnotationAtPoint(
+    clientX: number,
+    clientY: number,
+    granularity: AnnotationGranularity,
+  ): { target: AnnotationTarget; rect: ScreenRect; pin: { x: number; y: number }; element: boolean } {
+    const stageRect = this.renderer.domElement.getBoundingClientRect();
+    const localX = Math.max(4, Math.min(stageRect.width - 4, clientX - stageRect.left));
+    const localY = Math.max(4, Math.min(stageRect.height - 4, clientY - stageRect.top));
+    const clickSize = 16;
+    const fallbackRect: ScreenRect = {
+      left: Math.max(4, localX - clickSize / 2),
+      top: Math.max(4, localY - clickSize / 2),
+      width: clickSize,
+      height: clickSize,
+    };
+    const r1 = (n: number) => Math.round(n * 10) / 10;
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const gcodeLayer = this.viewMode === 'layers' && this.gcodeData ? this.gcodeMaxLayer : undefined;
+
+    const hit = this.pickDetailedHit(clientX, clientY);
+    if (!hit) {
+      return {
+        rect: fallbackRect,
+        pin: { x: fallbackRect.left + fallbackRect.width, y: fallbackRect.top },
+        element: false,
+        target: {
+          kind: 'region',
+          parts: [],
+          ...(gcodeLayer ? { gcodeLayer } : {}),
+          screenPercent: this.computeScreenPercent(fallbackRect),
+        },
+      };
+    }
+    const part = hit.partId ? this.loaded?.parts.find((p) => p.id === hit.partId) : undefined;
+    const pt3: [number, number, number] = [r1(hit.point.x), r1(hit.point.y), r1(hit.point.z)];
+
+    if (granularity === 'object' && part) {
+      const box = this.projectPartScreenRect(part.id) ?? fallbackRect;
+      return {
+        rect: box,
+        pin: { x: box.left + box.width, y: box.top },
+        element: true,
+        target: {
+          kind: 'object',
+          partId: part.id,
+          partName: part.name,
+          dimensionsMm: part.dimensionsMm,
+          point3dMm: pt3,
+          ...(part.material ? { material: part.material } : {}),
+          ...(part.color ? { color: part.color } : {}),
+          ...(typeof part.plateId === 'number' ? { plateId: part.plateId } : {}),
+          screenPercent: this.computeScreenPercent(box),
+          box,
+        },
+      };
+    }
+
+    return {
+      rect: fallbackRect,
+      pin: { x: fallbackRect.left + fallbackRect.width, y: fallbackRect.top },
+      element: false,
+      target: {
+        kind: 'point',
+        ...(part ? { partId: part.id, partName: part.name, material: part.material, color: part.color, plateId: part.plateId } : {}),
+        point3dMm: pt3,
+        ...(hit.normal ? { normal: [r2(hit.normal.x), r2(hit.normal.y), r2(hit.normal.z)] } : {}),
+        ...(hit.overhangDeg !== null ? { overhangDeg: hit.overhangDeg } : {}),
+        ...(gcodeLayer ? { gcodeLayer } : {}),
+        screenPercent: this.computeScreenPercent(fallbackRect),
+      },
+    };
+  }
+
+  public inspectAnnotationRegion(rect: ScreenRect): AnnotationTarget {
+    const stageRect = this.renderer.domElement.getBoundingClientRect();
+    const hitPartIds = new Set<string>();
+    const hitPoints: THREE.Vector3[] = [];
+    const gcodeLayer = this.viewMode === 'layers' && this.gcodeData ? this.gcodeMaxLayer : undefined;
+
+    if (this.loaded && this.viewMode !== 'layers') {
+      const cols = 5;
+      const rows = 5;
+      for (let gx = 0; gx < cols; gx++) {
+        for (let gy = 0; gy < rows; gy++) {
+          const cx = stageRect.left + rect.left + ((gx + 0.5) / cols) * rect.width;
+          const cy = stageRect.top + rect.top + ((gy + 0.5) / rows) * rect.height;
+          const hit = this.pickDetailedHit(cx, cy);
+          if (hit) {
+            if (hit.partId) hitPartIds.add(hit.partId);
+            hitPoints.push(hit.point);
+          }
+        }
+      }
+      const rRight = rect.left + rect.width;
+      const rBottom = rect.top + rect.height;
+      for (const p of this.loaded.parts) {
+        if (!p.visible || hitPartIds.has(p.id)) continue;
+        const pb = this.projectPartScreenRect(p.id);
+        if (!pb) continue;
+        const intersects = pb.left <= rRight && pb.left + pb.width >= rect.left && pb.top <= rBottom && pb.top + pb.height >= rect.top;
+        if (intersects) hitPartIds.add(p.id);
+      }
+    }
+
+    const parts: AnnotationPartSummary[] = [];
+    if (this.loaded) {
+      for (const p of this.loaded.parts) {
+        if (!hitPartIds.has(p.id)) continue;
+        parts.push({
+          id: p.id,
+          name: p.name,
+          dimensionsMm: p.dimensionsMm,
+          ...(p.material ? { material: p.material } : {}),
+          ...(p.color ? { color: p.color } : {}),
+          ...(typeof p.plateId === 'number' ? { plateId: p.plateId } : {}),
+        });
+      }
+    }
+
+    let center3d: [number, number, number] | undefined;
+    if (hitPoints.length > 0) {
+      const sum = new THREE.Vector3();
+      for (const pt of hitPoints) sum.add(pt);
+      sum.divideScalar(hitPoints.length);
+      const r1 = (n: number) => Math.round(n * 10) / 10;
+      center3d = [r1(sum.x), r1(sum.y), r1(sum.z)];
+    }
+
+    return {
+      kind: 'region',
+      parts,
+      ...(center3d ? { point3dMm: center3d } : {}),
+      ...(gcodeLayer ? { gcodeLayer } : {}),
+      screenPercent: this.computeScreenPercent(rect),
+    };
+  }
+
+  public captureAnnotatedImage(
+    marks: Array<{ index: number; rect: ScreenRect; pin: { x: number; y: number }; element: boolean }>,
+  ): AnnotationImage | null {
+    const cssW = this.container.clientWidth;
+    const cssH = this.container.clientHeight;
+    if (cssW <= 0 || cssH <= 0) return null;
+    this.renderFrame();
+    const src = this.renderer.domElement;
+    const maxEdge = 1280;
+    const scale = Math.min(window.devicePixelRatio || 1, maxEdge / Math.max(cssW, cssH, 1));
+    const outW = Math.max(1, Math.round(cssW * scale));
+    const outH = Math.max(1, Math.round(cssH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(src, 0, 0, outW, outH);
+
+    const sx = outW / cssW;
+    const sy = outH / cssH;
+    for (const m of marks) {
+      const x = m.rect.left * sx;
+      const y = m.rect.top * sy;
+      const w = m.rect.width * sx;
+      const h = m.rect.height * sy;
+      ctx.save();
+      ctx.strokeStyle = '#3b82f6';
+      ctx.lineWidth = Math.max(2, 2 * sx);
+      if (m.element) {
+        ctx.fillStyle = 'rgba(59, 130, 246, 0.06)';
+        ctx.setLineDash([]);
+      } else {
+        ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
+        ctx.setLineDash([6 * sx, 4 * sx]);
+      }
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+
+      const px = m.pin.x * sx;
+      const py = m.pin.y * sy;
+      const r = 12 * sx;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.beginPath();
+      ctx.moveTo(-r, r);
+      ctx.lineTo(-r, 0);
+      ctx.arc(0, 0, r, Math.PI, Math.PI * 0.5, false);
+      ctx.closePath();
+      ctx.fillStyle = '#3b82f6';
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, 2 * sx);
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 ' + Math.round(11 * sx) + 'px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(m.index), 0, 0.5 * sx);
+      ctx.restore();
+    }
+
+    let mimeType = 'image/png';
+    let dataUrl = canvas.toDataURL(mimeType);
+    if (dataUrl.length > 240_000) {
+      mimeType = 'image/jpeg';
+      dataUrl = canvas.toDataURL(mimeType, 0.88);
+    }
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) return null;
+    return { data: dataUrl.slice(comma + 1), mimeType };
+  }
   public setUpAxis(axis: UpAxis): void {
     if (this.upAxis === axis) return;
     this.upAxis = axis;
@@ -1513,18 +2041,7 @@ export class ViewportEngine {
     }
     const box = this.getVisibleModelBox();
     if (box.isEmpty()) return;
-    const center = new THREE.Vector3();
-    const sphere = new THREE.Sphere();
-    box.getCenter(center);
-    box.getBoundingSphere(sphere);
-    const radius = Math.max(sphere.radius, 1);
-    const cam = this.activeCamera;
-    const dir = new THREE.Vector3().subVectors(cam.position, this.target);
-    if (dir.lengthSq() < 1e-6) dir.set(1, -1, 0.78);
-    dir.normalize();
-    const { dist, orthoHalfHeight } = computeFitDistance(radius, this.perspCamera.fov, this.perspCamera.aspect, 1.18);
-    const toPos = center.clone().addScaledVector(dir, dist);
-    this.flyTo(toPos, center, this.navMode === 'turntable' ? this.worldUp : cam.up.clone(), orthoHalfHeight, animate);
+    this.frameBox(box, 1.18, animate);
   }
 
   public setViewPreset(preset: CameraViewPreset, animate: boolean): void {
@@ -1822,11 +2339,7 @@ export class ViewportEngine {
       return { point: cmpHits[0].point.clone(), snapped: false, partId: null, viewLeft: region.viewLeft, viewWidth: region.viewWidth };
     }
 
-    this.raycaster.setFromCamera(region.ndc, this.activeCamera);
-    const hits = this.raycaster.intersectObject(this.modelPivot, true).filter((h) => {
-      if (this.isPointClipped(h.point)) return false;
-      return h.object instanceof THREE.Mesh && this.isObjectChainVisible(h.object);
-    });
+    const hits = this.raycastVisibleModel(region.ndc);
     if (hits.length === 0) return null;
     const hit = hits[0];
     const partId = this.findPartId(hit.object);
@@ -1984,6 +2497,14 @@ export class ViewportEngine {
     this.pointerMoved = false;
   };
 
+  public startPointerNavigation(ev: PointerEvent): void {
+    this.onPointerDown(ev);
+  }
+
+  public handleWheelEvent(ev: WheelEvent): void {
+    this.onWheel(ev);
+  }
+
   private onPointerMove = (ev: PointerEvent): void => {
     if (this.pointerDown) {
       const dx = ev.clientX - this.pointerLast.x;
@@ -2097,6 +2618,13 @@ export class ViewportEngine {
       this.renderFrame();
       this.emitViewCubeMatrix();
       this.emitProjectedMeasurements();
+      if (this.callbacks.onCameraChange) {
+        const sig = this.getViewSignature();
+        if (sig !== this.lastEmittedViewSignature) {
+          this.lastEmittedViewSignature = sig;
+          this.callbacks.onCameraChange(sig);
+        }
+      }
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -2178,6 +2706,10 @@ export class ViewportEngine {
     dom.removeEventListener('contextmenu', this.onContextMenu);
     this.clearModelObjects();
     this.clearGroupWithDispose(this.overlayGroup);
+    this.clearGroupWithDispose(this.selectionHighlightGroup);
+    this.clearGroupWithDispose(this.hoverHighlightGroup);
+    for (const edgeGeo of this.highlightEdgeCache.values()) edgeGeo.dispose();
+    this.highlightEdgeCache.clear();
     this.clearGroupWithDispose(this.compareOverlayGroup);
     this.clearGroupWithDispose(this.compareSidePivot);
     this.clearGroupWithDispose(this.measureGroup);

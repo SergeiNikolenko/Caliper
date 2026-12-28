@@ -17,7 +17,8 @@ Use `caliper.open_viewer` to display local 3D models, sliced 3D print plates, or
 ## Control Actions (`caliper.control_viewer`)
 
 - Tabs & files: `open_files`, `replace_file`, `reload_file`, `activate_tab`, `close_tab`, `close_other_tabs`, `close_all_tabs`, `move_tab`, `set_display_mode`.
-- Camera & display: `set_view_preset` (`iso`, `front`, `back`, `left`, `right`, `top`, `bottom`), `set_camera`, `reset_camera`, `fit_view`, `set_projection`, `set_shading`, `set_section`, `set_explode`, `set_part_visibility`, `set_plate`.
+- Camera & display: `set_view_preset` (`iso`, `front`, `back`, `left`, `right`, `top`, `bottom`), `set_camera`, `reset_camera`, `fit_view`, `set_projection`, `set_shading`, `set_section`, `set_explode`, `set_part_visibility`, `select_part` (`partId`, optional `focus`), `set_plate`.
+- Object selection & annotations: users can click any 3D part for live selection cards or toggle Codex `Annotate` (`⌘.`) to pick objects, surface points, or screen regions and attach numbered comments + annotated PNG views directly to the chat composer.
 - Overlays & build plates (`set_overlays`): `grid`, `axes`, `bbox`, `overhangs`, `overhangAngleDeg` (`45`|`55`), `openEdges`, `edgeBanding`, `buildPlate` (`auto`|`off`|`a1mini`|`bambu256`|`h2d`|`prusa`|`voron300`), `buildPlateSurface` (`auto`|`textured_pei`|`smooth_pei`|`cool_plate`|`engineering`).
 - Sliced G-code layers: `set_view_mode` (`model`|`layers`), `set_layer` (`layer`), `set_gcode_options` (`singleLayerOnly`, `showTravel`, `colorMode`: `feature`|`filament`).
 - Visual inspection: `capture_scene` returns a PNG screenshot directly to the conversation.
