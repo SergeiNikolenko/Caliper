@@ -1,5 +1,5 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { ChevronUpIcon, CollapseIcon, ExpandIcon, RefreshIcon } from './AtlasIcons';
+import { ChevronUpIcon, CollapseIcon, CopyIcon, ExpandIcon, RefreshIcon, ShareChatIcon } from './AtlasIcons';
 
 interface CodexCapsuleProps {
   displayMode: 'inline' | 'fullscreen';
@@ -51,11 +51,13 @@ export function CodexCapsule({
           ) : null}
           {hasModel ? (
             <DropdownMenu.Item className="caliper-menu-item" onSelect={onCopySummary}>
+              <CopyIcon size={14} />
               <span>Copy view summary</span>
             </DropdownMenu.Item>
           ) : null}
           {hasModel && canShareContext ? (
             <DropdownMenu.Item className="caliper-menu-item" onSelect={onShareSummary}>
+              <ShareChatIcon size={14} />
               <span>Share summary with chat</span>
             </DropdownMenu.Item>
           ) : null}

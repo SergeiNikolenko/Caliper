@@ -11,7 +11,8 @@ import type {
   PrintMetadata,
   ViewMode,
 } from '../types';
-import { CloseIcon, EyeIcon, EyeOffIcon } from './AtlasIcons';
+import { EyeIcon, EyeOffIcon, PauseIcon, PlayIcon } from './AtlasIcons';
+import { CodexSelect, CodexSlider, CodexSwitchRow } from './CodexControls';
 
 interface AssemblyDrawerProps {
   loaded: LoadedModel;
@@ -46,7 +47,6 @@ interface AssemblyDrawerProps {
   edgeBandingOverlay: boolean;
   onEdgeBandingOverlayChange: (v: boolean) => void;
   onExportCutlistCSV: () => void;
-  onClose: () => void;
 }
 
 function resolvePrintSpecs(loaded: LoadedModel, activePlateId: number | null, gcodeData: GcodeToolpathData | null): PrintMetadata | null {
@@ -121,21 +121,28 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
   const totalLayers = gcodeData?.layers.length || printSpecs?.layerCount || 0;
   const curLayerInfo = gcodeData?.layers[Math.max(0, Math.min((gcodeData.layers.length || 1) - 1, props.gcodeLayer - 1))];
   const title = loaded.furniture ? 'Furniture & BOM' : (printSpecs ? 'Print & Assembly' : 'Assembly');
+  const compareOptions = useMemo(
+    () => otherTabs.map((t) => ({ value: t.id, label: t.label })),
+    [otherTabs],
+  );
+  const compactInfill = [
+    printSpecs?.wallLoops ? `${printSpecs.wallLoops} walls` : '',
+    printSpecs?.infillDensity ? `${printSpecs.infillDensity}` : '',
+  ].filter(Boolean).join(' · ');
+  const auxDetails = [
+    printSpecs?.supportEnabled ? (printSpecs.supportType ? `Support (${printSpecs.supportType})` : 'Support') : '',
+    (printSpecs?.brimType && printSpecs.brimType !== 'no_brim') ? `Brim ${printSpecs.brimWidthMm ? printSpecs.brimWidthMm + ' mm' : ''}`.trim() : '',
+  ].filter(Boolean).join(' · ');
 
   return (
     <aside className="caliper-popover caliper-assembly" aria-label={title}>
       <div className="caliper-row" style={{ marginBottom: 8 }}>
         <span className="caliper-section-title" style={{ margin: 0 }}>{title}</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {props.viewMode === 'model' && loaded.parts.some((p) => !p.visible) ? (
-            <button type="button" className="caliper-btn" style={{ height: 22, fontSize: 11, padding: '0 7px' }} onClick={() => props.onIsolatePart(null)}>
-              Show all
-            </button>
-          ) : null}
-          <button type="button" className="caliper-icon-btn" aria-label="Close assembly panel" onClick={props.onClose}>
-            <CloseIcon size={16} />
+        {props.viewMode === 'model' && loaded.parts.some((p) => !p.visible) ? (
+          <button type="button" className="caliper-ghost-link" onClick={() => props.onIsolatePart(null)}>
+            Show all
           </button>
-        </div>
+        ) : null}
       </div>
 
       {canViewLayers && !isGcodeOnly ? (
@@ -175,34 +182,29 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
                 : `Preview truncated: showing ${gcodeData.layers.length} of ${Math.max(gcodeData.print.layerCount || gcodeData.layers.length, gcodeData.layers.length)} layers.`}
             </div>
           ) : null}
-          <input
-            type="range"
-            aria-label="Print layer"
-            className="caliper-range"
+          <CodexSlider
+            ariaLabel="Print layer"
             min={1}
             max={totalLayers}
             value={Math.min(props.gcodeLayer, totalLayers)}
-            onChange={(ev) => props.onGcodeLayerChange(Number(ev.target.value))}
+            onChange={props.onGcodeLayerChange}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <button type="button" className="caliper-btn" style={{ height: 24, fontSize: 12, padding: '0 8px' }} onClick={() => props.onGcodeLayerChange(Math.max(1, props.gcodeLayer - 1))}>−</button>
-            <button type="button" className="caliper-btn" style={{ height: 24, fontSize: 12, padding: '0 8px' }} onClick={() => props.onGcodeLayerChange(Math.min(totalLayers, props.gcodeLayer + 1))}>+</button>
-            <button type="button" className="caliper-btn" style={{ height: 24, fontSize: 12, flex: 1 }} onClick={() => props.onGcodePlayingChange(!props.gcodePlaying)}>
+            <button type="button" className="caliper-soft-btn" style={{ width: 28, padding: 0 }} aria-label="Previous layer" onClick={() => props.onGcodeLayerChange(Math.max(1, props.gcodeLayer - 1))}>−</button>
+            <button type="button" className="caliper-soft-btn" style={{ flex: 1 }} onClick={() => props.onGcodePlayingChange(!props.gcodePlaying)}>
+              {props.gcodePlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
               {props.gcodePlaying ? 'Pause' : 'Play layers'}
             </button>
+            <button type="button" className="caliper-soft-btn" style={{ width: 28, padding: 0 }} aria-label="Next layer" onClick={() => props.onGcodeLayerChange(Math.min(totalLayers, props.gcodeLayer + 1))}>+</button>
           </div>
           <div className="caliper-seg">
             <button type="button" className="caliper-seg-btn" data-active={props.gcodeColorMode === 'feature' ? 'true' : 'false'} onClick={() => props.onGcodeColorModeChange('feature')}>Line type</button>
             <button type="button" className="caliper-seg-btn" data-active={props.gcodeColorMode === 'filament' ? 'true' : 'false'} onClick={() => props.onGcodeColorModeChange('filament')}>Filament</button>
           </div>
-          <label className="caliper-check caliper-row" style={{ minHeight: 22 }}>
-            <span style={{ fontSize: 12 }}>Current layer only</span>
-            <input type="checkbox" checked={props.gcodeSingleLayer} onChange={(ev) => props.onGcodeSingleLayerChange(ev.target.checked)} />
-          </label>
-          <label className="caliper-check caliper-row" style={{ minHeight: 22 }}>
-            <span style={{ fontSize: 12 }}>Travel moves</span>
-            <input type="checkbox" checked={props.gcodeShowTravel} onChange={(ev) => props.onGcodeShowTravelChange(ev.target.checked)} />
-          </label>
+          <div className="caliper-switch-group">
+            <CodexSwitchRow label="Current layer only" checked={props.gcodeSingleLayer} onChange={props.onGcodeSingleLayerChange} />
+            <CodexSwitchRow label="Travel moves" checked={props.gcodeShowTravel} onChange={props.onGcodeShowTravelChange} />
+          </div>
           {props.gcodeColorMode === 'feature' && gcodeData.print.features && gcodeData.print.features.length > 0 ? (
             <details className="caliper-disclosure">
               <summary>Line colors</summary>
@@ -282,10 +284,9 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
                   </div>
                 ))}
               </div>
-              <label className="caliper-check caliper-row" style={{ marginTop: 6 }}>
-                <span style={{ fontSize: 12 }}>Highlight edge banding</span>
-                <input type="checkbox" checked={props.edgeBandingOverlay} onChange={(ev) => props.onEdgeBandingOverlayChange(ev.target.checked)} />
-              </label>
+              <div style={{ marginTop: 6 }}>
+                <CodexSwitchRow label="Highlight edge banding" checked={props.edgeBandingOverlay} onChange={props.onEdgeBandingOverlayChange} />
+              </div>
             </div>
           ) : null}
 
@@ -379,17 +380,23 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
       ) : null}
 
       {props.viewMode === 'model' && loaded.parts.length > 1 && (!loaded.furniture || furnitureTab === 'parts') ? (
-        <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', marginBottom: 10 }}>
+        <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-subtle)', marginBottom: 10 }}>
           <div className="caliper-row">
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Explode</span>
             <span className="tabular" style={{ fontSize: 12 }}>{Math.round(props.explodeAmount * 100)}%</span>
           </div>
-          <input type="range" aria-label="Explode assembly amount" className="caliper-range" min={0} max={100} value={Math.round(props.explodeAmount * 100)} onChange={(ev) => props.onExplodeChange(Number(ev.target.value) / 100)} />
+          <CodexSlider
+            ariaLabel="Explode assembly amount"
+            min={0}
+            max={100}
+            value={Math.round(props.explodeAmount * 100)}
+            onChange={(v) => props.onExplodeChange(v / 100)}
+          />
         </div>
       ) : null}
 
       {props.viewMode === 'model' && otherTabs.length > 0 ? (
-        <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', marginBottom: 10 }}>
+        <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-subtle)', marginBottom: 10 }}>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>Compare</div>
           <div className="caliper-seg" style={{ marginBottom: 6 }}>
             {([['off', 'Off'], ['overlay', 'Overlay'], ['side-by-side', 'Split']] as const).map(([val, lbl]) => (
@@ -399,97 +406,86 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
             ))}
           </div>
           {props.compareMode !== 'off' ? (
-            <select aria-label="Comparison model" className="caliper-select" value={props.compareTabId || otherTabs[0].id} onChange={(ev) => props.onCompareChange(props.compareMode, ev.target.value)}>
-              {otherTabs.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-            </select>
+            <CodexSelect
+              ariaLabel="Comparison model"
+              value={props.compareTabId || otherTabs[0].id}
+              options={compareOptions}
+              onChange={(val) => props.onCompareChange(props.compareMode, val)}
+            />
           ) : null}
         </div>
       ) : null}
 
       {printSpecs || props.buildPlateFit ? (
         <details className="caliper-disclosure">
-          <summary>Print settings &amp; filament</summary>
+          <summary>Print details</summary>
           {printSpecs?.printerModel || props.buildPlateFit?.plateLabel ? (
             <div className="caliper-kv"><span className="caliper-kv-label">Printer</span><span className="caliper-kv-val">{printSpecs?.printerModel || props.buildPlateFit?.plateLabel}</span></div>
           ) : null}
           {printSpecs?.bedType || props.buildPlateFit ? (
             <div className="caliper-kv">
-              <span className="caliper-kv-label">Build plate</span>
-              <span className="caliper-kv-val" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span className="caliper-kv-label">Plate</span>
+              <span className="caliper-kv-val" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <span>{printSpecs?.bedType || props.buildPlateFit?.surfaceLabel}</span>
                 {props.buildPlateFit ? (
-                  <span className="caliper-badge" data-tone={props.buildPlateFit.fits ? 'success' : 'warning'}>
+                  <span className="caliper-status-word" data-tone={props.buildPlateFit.fits ? 'success' : 'warning'}>
                     {props.buildPlateFit.fits ? 'Fits' : `Over ${props.buildPlateFit.overflowAxes.join('/')}`}
                   </span>
                 ) : null}
               </span>
             </div>
           ) : null}
-          {printSpecs?.bedSizeMm || props.buildPlateFit?.bedSizeMm ? (
-            <div className="caliper-kv"><span className="caliper-kv-label">Volume</span><span className="caliper-kv-val tabular">{(printSpecs?.bedSizeMm || props.buildPlateFit!.bedSizeMm)[0]}×{(printSpecs?.bedSizeMm || props.buildPlateFit!.bedSizeMm)[1]}×{(printSpecs?.bedSizeMm || props.buildPlateFit!.bedSizeMm)[2]} mm</span></div>
+          {printSpecs?.estimatedTimeSec ? (
+            <div className="caliper-kv"><span className="caliper-kv-label">Time</span><span className="caliper-kv-val tabular">{formatDuration(printSpecs.estimatedTimeSec)}</span></div>
+          ) : null}
+          {printSpecs && (printSpecs.estimatedWeightG || printSpecs.totalFilamentMeters) ? (
+            <div className="caliper-kv">
+              <span className="caliper-kv-label">Filament</span>
+              <span className="caliper-kv-val tabular">
+                {[printSpecs.estimatedWeightG ? `${printSpecs.estimatedWeightG.toFixed(1)} g` : '', printSpecs.totalFilamentMeters ? `${printSpecs.totalFilamentMeters.toFixed(1)} m` : ''].filter(Boolean).join(' · ')}
+              </span>
+            </div>
           ) : null}
           {printSpecs && (printSpecs.nozzleDiameterMm || printSpecs.nozzleTempC || printSpecs.bedTempC) ? (
             <div className="caliper-kv">
               <span className="caliper-kv-label">Nozzle / Bed</span>
               <span className="caliper-kv-val tabular">
-                {[printSpecs.nozzleDiameterMm ? `${printSpecs.nozzleDiameterMm} mm` : '', printSpecs.nozzleTempC ? `${printSpecs.nozzleTempC}°C` : '', printSpecs.bedTempC ? `Bed ${printSpecs.bedTempC}°C` : ''].filter(Boolean).join(' · ')}
+                {[printSpecs.nozzleDiameterMm ? `${printSpecs.nozzleDiameterMm} mm` : '', printSpecs.nozzleTempC && printSpecs.bedTempC ? `${printSpecs.nozzleTempC} / ${printSpecs.bedTempC}°C` : (printSpecs.nozzleTempC ? `${printSpecs.nozzleTempC}°C` : (printSpecs.bedTempC ? `${printSpecs.bedTempC}°C` : ''))].filter(Boolean).join(' · ')}
               </span>
             </div>
-          ) : null}
-          {printSpecs?.estimatedTimeSec ? (
-            <div className="caliper-kv"><span className="caliper-kv-label">Print time</span><span className="caliper-kv-val tabular">{formatDuration(printSpecs.estimatedTimeSec)}</span></div>
-          ) : null}
-          {printSpecs && (printSpecs.estimatedWeightG || printSpecs.totalFilamentMeters) ? (
-            <div className="caliper-kv">
-              <span className="caliper-kv-label">Plastic</span>
-              <span className="caliper-kv-val tabular" style={{ fontWeight: 'var(--caliper-weight-medium)' }}>
-                {[printSpecs.estimatedWeightG ? `${printSpecs.estimatedWeightG.toFixed(1)} g` : '', printSpecs.totalFilamentMeters ? `${printSpecs.totalFilamentMeters.toFixed(2)} m` : '', printSpecs.totalFilamentCm3 ? `${printSpecs.totalFilamentCm3.toFixed(1)} cm³` : ''].filter(Boolean).join(' · ')}
-              </span>
-            </div>
-          ) : null}
-          {printSpecs?.estimatedCost ? (
-            <div className="caliper-kv"><span className="caliper-kv-label">Est. material cost</span><span className="caliper-kv-val tabular">${printSpecs.estimatedCost.toFixed(2)}</span></div>
           ) : null}
           {printSpecs && (printSpecs.layerCount || printSpecs.layerHeightMm) ? (
             <div className="caliper-kv">
               <span className="caliper-kv-label">Layers</span>
               <span className="caliper-kv-val tabular">
-                {[printSpecs.layerCount ? `${printSpecs.layerCount}` : '', printSpecs.layerHeightMm ? `${printSpecs.layerHeightMm} mm` : ''].filter(Boolean).join(' · ')}
+                {[printSpecs.layerCount ? `${printSpecs.layerCount}` : '', printSpecs.layerHeightMm ? `${printSpecs.layerHeightMm} mm` : ''].filter(Boolean).join(' × ')}
               </span>
             </div>
           ) : null}
-          {printSpecs && (printSpecs.infillDensity || printSpecs.wallLoops) ? (
+          {compactInfill ? (
             <div className="caliper-kv">
-              <span className="caliper-kv-label">Infill / Walls</span>
-              <span className="caliper-kv-val tabular">
-                {[printSpecs.infillDensity ? `${printSpecs.infillDensity}${printSpecs.infillPattern ? ' ' + printSpecs.infillPattern : ''}` : '', printSpecs.wallLoops ? `${printSpecs.wallLoops} walls` : ''].filter(Boolean).join(' · ')}
-              </span>
+              <span className="caliper-kv-label">Walls / Infill</span>
+              <span className="caliper-kv-val tabular">{compactInfill}</span>
             </div>
           ) : null}
-          {printSpecs && (printSpecs.topShellLayers || printSpecs.bottomShellLayers || printSpecs.supportEnabled || (printSpecs.brimType && printSpecs.brimType !== 'no_brim')) ? (
+          {auxDetails ? (
             <div className="caliper-kv">
-              <span className="caliper-kv-label">Shells / Aux</span>
-              <span className="caliper-kv-val tabular">
-                {[(printSpecs.topShellLayers || printSpecs.bottomShellLayers) ? `${printSpecs.topShellLayers || 0}T/${printSpecs.bottomShellLayers || 0}B` : '', printSpecs.supportEnabled ? (printSpecs.supportType ? `Support (${printSpecs.supportType})` : 'Support') : '', (printSpecs.brimType && printSpecs.brimType !== 'no_brim') ? `Brim ${printSpecs.brimWidthMm ? printSpecs.brimWidthMm + ' mm' : ''}`.trim() : ''].filter(Boolean).join(' · ')}
-              </span>
+              <span className="caliper-kv-label">Aux</span>
+              <span className="caliper-kv-val tabular">{auxDetails}</span>
             </div>
+          ) : null}
+          {printSpecs?.estimatedCost ? (
+            <div className="caliper-kv"><span className="caliper-kv-label">Est. cost</span><span className="caliper-kv-val tabular">${printSpecs.estimatedCost.toFixed(2)}</span></div>
           ) : null}
           {printSpecs?.filaments && printSpecs.filaments.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
               {printSpecs.filaments.map((f) => (
-                <div key={f.id} className="caliper-card" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-primary)', minWidth: 0 }}>
-                      <span style={{ width: 9, height: 9, borderRadius: 99, background: f.color || '#888', border: '1px solid var(--border-strong)', flexShrink: 0 }} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.type}{f.vendor ? ` · ${f.vendor}` : ''}</span>
-                    </span>
-                    {f.usedGrams ? <span className="tabular" style={{ fontSize: 12, flexShrink: 0 }}>{f.usedGrams.toFixed(1)} g</span> : null}
-                  </div>
-                  {(f.profile || f.usedMeters || f.nozzleTempC) ? (
-                    <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)', paddingLeft: 15 }}>
-                      {[f.profile, f.usedMeters ? `${f.usedMeters.toFixed(2)} m` : '', f.nozzleTempC ? `${f.nozzleTempC}°C` : ''].filter(Boolean).join(' · ')}
-                    </div>
-                  ) : null}
+                <div key={f.id} className="caliper-kv">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-primary)', minWidth: 0 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 99, background: f.color || '#888', border: '1px solid var(--border-strong)', flexShrink: 0 }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.type}{f.vendor ? ` · ${f.vendor}` : ''}</span>
+                  </span>
+                  {f.usedGrams ? <span className="caliper-kv-val tabular">{f.usedGrams.toFixed(1)} g</span> : null}
                 </div>
               ))}
             </div>

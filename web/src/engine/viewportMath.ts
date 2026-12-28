@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { LoadedModel } from '../types';
+import type { BaselineMaterialEntry, LoadedModel } from '../types';
 
 export interface ViewportHitRegion {
   ndc: THREE.Vector2;
@@ -102,6 +102,26 @@ export function computeTurntableOrbit(
   return { offset: next, up };
 }
 
+export function applyBaselineMaterial(
+  entry: BaselineMaterialEntry,
+  clippingPlanes: THREE.Plane[],
+  clipShadows: boolean,
+): void {
+  const mats = Array.isArray(entry.material) ? entry.material : [entry.material];
+  mats.forEach((m, idx) => {
+    m.clippingPlanes = clippingPlanes;
+    m.clipShadows = clipShadows;
+    if (
+      m instanceof THREE.MeshStandardMaterial ||
+      m instanceof THREE.MeshPhysicalMaterial ||
+      m instanceof THREE.MeshPhongMaterial
+    ) {
+      m.emissive.setHex(entry.emissiveHex[idx] ?? 0);
+      m.emissiveIntensity = entry.emissiveIntensity[idx] ?? 0;
+    }
+  });
+}
+
 export function restoreLoadedModelBaseline(model: LoadedModel): void {
   model.root.position.copy(model.baselineRootPosition);
   model.root.rotation.set(0, 0, 0);
@@ -123,19 +143,7 @@ export function restoreLoadedModelBaseline(model: LoadedModel): void {
     const entry = model.baselineMaterials.get(obj);
     if (!entry) return;
     obj.material = entry.material;
-    const mats = Array.isArray(entry.material) ? entry.material : [entry.material];
-    mats.forEach((m, idx) => {
-      m.clippingPlanes = [];
-      m.clipShadows = false;
-      if (
-        m instanceof THREE.MeshStandardMaterial ||
-        m instanceof THREE.MeshPhysicalMaterial ||
-        m instanceof THREE.MeshPhongMaterial
-      ) {
-        m.emissive.setHex(entry.emissiveHex[idx] ?? 0);
-        m.emissiveIntensity = entry.emissiveIntensity[idx] ?? 0;
-      }
-    });
+    applyBaselineMaterial(entry, [], false);
   });
   model.root.updateMatrixWorld(true);
 }

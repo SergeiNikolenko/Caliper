@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ExtrusionMesh } from './ExtrusionMesh';
+import { PartOutlinePass, partSetsEqual, resolvePartOutlineStyles, type PartOutlineLayer } from './PartOutlinePass';
 import {
   angleBetween3Points,
   buildOverhangGeometry,
@@ -8,6 +9,7 @@ import {
   isManifoldSolidCapEligible,
 } from './geometryMath';
 import {
+  applyBaselineMaterial,
   computeFitDistance,
   computeTurntableOrbit,
   mapClientToViewport,
@@ -191,9 +193,7 @@ export class ViewportEngine {
   private clipCapGroup = new THREE.Group();
   private compareOverlayGroup = new THREE.Group();
   private compareSidePivot = new THREE.Group();
-  private selectionHighlightGroup = new THREE.Group();
-  private hoverHighlightGroup = new THREE.Group();
-  private highlightEdgeCache = new Map<THREE.BufferGeometry, THREE.EdgesGeometry>();
+  private partOutlinePass = new PartOutlinePass();
 
   private loaded: LoadedModel | null = null;
   private comparisonLoaded: LoadedModel | null = null;
@@ -211,6 +211,10 @@ export class ViewportEngine {
   private explodeAmount = 0;
   private selectedPartId: string | null = null;
   private hoveredPartId: string | null = null;
+  private viewportHoveredPartId: string | null = null;
+  private annotatedPartIds = new Set<string>();
+  private annotatingMode = false;
+  private exportingCleanPNG = false;
   private activePlateId: number | null = null;
   private lastEmittedViewSignature = '';
 
@@ -338,8 +342,6 @@ export class ViewportEngine {
       this.edgeBandingGroup,
       this.compareOverlayGroup,
       this.overlayGroup,
-      this.selectionHighlightGroup,
-      this.hoverHighlightGroup,
       this.measureGroup,
     );
 
@@ -361,6 +363,7 @@ export class ViewportEngine {
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointerleave', this.onPointerLeave);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
@@ -494,10 +497,13 @@ export class ViewportEngine {
     this.loaded = model;
     this.selectedPartId = null;
     this.hoveredPartId = null;
+    this.viewportHoveredPartId = null;
+    this.annotatedPartIds.clear();
     this.activePlateId = null;
     this.explodeAmount = 0;
     this.partVisibility.clear();
     this.clearMeasurements();
+    this.partOutlinePass.setModel(model, (obj) => this.findPartId(obj));
 
     if (!model) {
       this.rebuildOverlays();
@@ -592,10 +598,7 @@ export class ViewportEngine {
     this.modelPivot.clear();
     this.clearGroupWithDispose(this.plyPointsGroup);
     this.clearGroupWithDispose(this.edgeLinesGroup);
-    this.clearGroupWithDispose(this.selectionHighlightGroup);
-    this.clearGroupWithDispose(this.hoverHighlightGroup);
-    for (const edgeGeo of this.highlightEdgeCache.values()) edgeGeo.dispose();
-    this.highlightEdgeCache.clear();
+    this.partOutlinePass.setModel(null, () => null);
     this.clearGroupWithDispose(this.overhangGroup);
     this.clearGroupWithDispose(this.clipCapGroup);
     this.clearGroupWithDispose(this.gcodeGroup);
@@ -797,9 +800,6 @@ export class ViewportEngine {
       obj.visible = userVisible;
 
       const baseEntry = loaded.baselineMaterials.get(obj);
-      const isSelected = Boolean(this.selectedPartId && this.findPartId(obj) === this.selectedPartId);
-      const emissive = isSelected ? new THREE.Color(0x0285ff) : new THREE.Color(0x000000);
-      const emissiveIntensity = isSelected ? 0.16 : 0;
 
       if (this.shading === 'normals') {
         obj.material = this.trackOverrideMaterial(
@@ -816,8 +816,6 @@ export class ViewportEngine {
             depthWrite: false,
             side: THREE.DoubleSide,
             clippingPlanes: planes,
-            emissive,
-            emissiveIntensity,
           }),
         );
       } else if (this.shading === 'wireframe') {
@@ -830,24 +828,7 @@ export class ViewportEngine {
         );
       } else {
         if (!this.clayOverride && baseEntry) {
-          const mats = Array.isArray(baseEntry.material) ? baseEntry.material : [baseEntry.material];
-          mats.forEach((m, idx) => {
-            m.clippingPlanes = planes;
-            m.clipShadows = true;
-            if (
-              m instanceof THREE.MeshStandardMaterial ||
-              m instanceof THREE.MeshPhysicalMaterial ||
-              m instanceof THREE.MeshPhongMaterial
-            ) {
-              if (isSelected) {
-                m.emissive.copy(emissive);
-                m.emissiveIntensity = emissiveIntensity;
-              } else {
-                m.emissive.setHex(baseEntry.emissiveHex[idx] ?? 0);
-                m.emissiveIntensity = baseEntry.emissiveIntensity[idx] ?? 0;
-              }
-            }
-          });
+          applyBaselineMaterial(baseEntry, planes, true);
           obj.material = baseEntry.material;
         } else {
           obj.material = this.trackOverrideMaterial(
@@ -857,8 +838,6 @@ export class ViewportEngine {
               metalness: 0.05,
               side: THREE.DoubleSide,
               clippingPlanes: planes,
-              emissive,
-              emissiveIntensity,
             }),
           );
         }
@@ -878,93 +857,31 @@ export class ViewportEngine {
         this.edgeLinesGroup.add(lines);
       }
     });
-    this.rebuildPartHighlightGroup(this.selectionHighlightGroup, this.selectedPartId, false);
-    this.rebuildPartHighlightGroup(this.hoverHighlightGroup, this.hoveredPartId, true);
     this.requestRender();
-  }
-
-  private getCachedHighlightEdges(geom: THREE.BufferGeometry): THREE.EdgesGeometry | null {
-    const pos = geom.getAttribute('position');
-    if (!pos) return null;
-    const triCount = geom.index ? geom.index.count / 3 : pos.count / 3;
-    if (triCount > 180_000) return null;
-    const cached = this.highlightEdgeCache.get(geom);
-    if (cached) return cached;
-    const created = new THREE.EdgesGeometry(geom, 20);
-    this.highlightEdgeCache.set(geom, created);
-    return created;
-  }
-
-  private rebuildPartHighlightGroup(targetGroup: THREE.Group, partId: string | null, isHover: boolean): void {
-    this.clearGroupWithDispose(targetGroup);
-    if (!this.loaded || !partId || this.viewMode === 'layers') return;
-    const partRoot = this.loaded.partObjects.get(partId);
-    if (!partRoot || !this.isObjectChainVisible(partRoot)) return;
-    if (isHover && partId === this.selectedPartId) return;
-
-    const colorHex = isHover
-      ? (this.theme === 'dark' ? 0x60a5fa : 0x3b82f6)
-      : (this.theme === 'dark' ? 0x3b82f6 : 0x0285ff);
-    const planes = this.clipPlanes;
-    partRoot.updateWorldMatrix(true, true);
-
-    partRoot.traverse((child) => {
-      if (!(child instanceof THREE.Mesh) || !this.isObjectChainVisible(child)) return;
-      child.updateWorldMatrix(true, false);
-      const edgeGeo = this.getCachedHighlightEdges(child.geometry);
-      if (edgeGeo) {
-        const frontMat = new THREE.LineBasicMaterial({
-          color: colorHex,
-          transparent: true,
-          opacity: isHover ? 0.68 : 0.92,
-          clippingPlanes: planes,
-        });
-        const front = new THREE.LineSegments(edgeGeo, frontMat);
-        front.userData.sharedGeometry = true;
-        front.applyMatrix4(child.matrixWorld);
-        front.renderOrder = isHover ? 940 : 950;
-        targetGroup.add(front);
-
-        if (!isHover) {
-          const ghostMat = new THREE.LineBasicMaterial({
-            color: colorHex,
-            transparent: true,
-            opacity: 0.22,
-            depthTest: false,
-            clippingPlanes: planes,
-          });
-          const ghost = new THREE.LineSegments(edgeGeo, ghostMat);
-          ghost.userData.sharedGeometry = true;
-          ghost.applyMatrix4(child.matrixWorld);
-          ghost.renderOrder = 949;
-          targetGroup.add(ghost);
-        }
-      } else {
-        const box = new THREE.Box3().setFromObject(child);
-        if (!box.isEmpty()) {
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
-          box.getSize(size);
-          box.getCenter(center);
-          const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z));
-          const boxMat = new THREE.LineBasicMaterial({
-            color: colorHex,
-            transparent: true,
-            opacity: isHover ? 0.65 : 0.85,
-          });
-          const frame = new THREE.LineSegments(boxGeo, boxMat);
-          frame.position.copy(center);
-          frame.renderOrder = 950;
-          targetGroup.add(frame);
-        }
-      }
-    });
   }
 
   public setHoveredPart(partId: string | null): void {
     if (this.hoveredPartId === partId) return;
     this.hoveredPartId = partId;
-    this.rebuildPartHighlightGroup(this.hoverHighlightGroup, partId, true);
+    this.requestRender();
+  }
+
+  public setAnnotatingMode(active: boolean): void {
+    if (this.annotatingMode === active) return;
+    this.annotatingMode = active;
+    if (active) {
+      this.viewportHoveredPartId = null;
+    } else {
+      this.hoveredPartId = null;
+      this.annotatedPartIds.clear();
+    }
+    this.requestRender();
+  }
+
+  public setAnnotatedParts(partIds: readonly string[]): void {
+    const next = new Set(partIds);
+    if (partSetsEqual(this.annotatedPartIds, next)) return;
+    this.annotatedPartIds = next;
     this.requestRender();
   }
 
@@ -1104,8 +1021,6 @@ export class ViewportEngine {
   private applyGcodeDisplay(): void {
     const showingLayers = this.viewMode === 'layers' && this.gcodeData !== null && this.gcodeExtrudeMesh !== null;
     this.gcodeGroup.visible = showingLayers;
-    this.selectionHighlightGroup.visible = !showingLayers;
-    this.hoverHighlightGroup.visible = !showingLayers;
     this.modelPivot.visible = !showingLayers;
     this.edgeLinesGroup.visible = !showingLayers;
     this.overhangGroup.visible = !showingLayers;
@@ -1321,9 +1236,9 @@ export class ViewportEngine {
       const edges = new THREE.EdgesGeometry(geo);
       geo.dispose();
       const mat = new THREE.LineBasicMaterial({
-        color: isDark ? 0x60a5fa : 0x0169cc,
+        color: isDark ? 0x52525b : 0xa1a1aa,
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.34,
       });
       const frame = new THREE.LineSegments(edges, mat);
       if (this.upAxis === 'z') {
@@ -1585,7 +1500,7 @@ export class ViewportEngine {
 
   public selectPart(partId: string | null): void {
     this.selectedPartId = partId;
-    this.applyShading();
+    this.requestRender();
     this.callbacks.onPartSelected?.(partId);
   }
 
@@ -1686,7 +1601,11 @@ export class ViewportEngine {
     };
   }
 
-  public projectPartScreenRect(partId: string): ScreenRect | null {
+  public projectPartContourAnchor(partId: string): {
+    rect: ScreenRect;
+    topAnchor: { x: number; y: number };
+    surfaceAnchor: { x: number; y: number };
+  } | null {
     const partRoot = this.loaded?.partObjects.get(partId);
     if (!partRoot || !this.isObjectChainVisible(partRoot)) return null;
     const w = this.container.clientWidth;
@@ -1700,7 +1619,9 @@ export class ViewportEngine {
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    let projectedCount = 0;
+    const pts: Array<[number, number]> = [];
+    let sumX = 0;
+    let sumY = 0;
     const pt = new THREE.Vector3();
 
     partRoot.traverse((child) => {
@@ -1708,7 +1629,7 @@ export class ViewportEngine {
       const pos = child.geometry.getAttribute('position');
       if (!pos || pos.count === 0) return;
       child.updateWorldMatrix(true, false);
-      const step = Math.max(1, Math.floor(pos.count / 2048));
+      const step = Math.max(1, Math.floor(pos.count / 3072));
       for (let i = 0; i < pos.count; i += step) {
         pt.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld);
         if (this.isPointClipped(pt)) continue;
@@ -1720,17 +1641,54 @@ export class ViewportEngine {
         if (sx > maxX) maxX = sx;
         if (sy < minY) minY = sy;
         if (sy > maxY) maxY = sy;
-        projectedCount++;
+        pts.push([sx, sy]);
+        sumX += sx;
+        sumY += sy;
       }
     });
 
-    if (projectedCount === 0 || !Number.isFinite(minX)) return null;
+    if (pts.length === 0 || !Number.isFinite(minX)) return null;
     const pad = 4;
     const left = Math.max(4, Math.min(viewW - 20, minX - pad));
     const top = Math.max(4, Math.min(h - 20, minY - pad));
     const right = Math.max(left + 16, Math.min(viewW - 4, maxX + pad));
     const bottom = Math.max(top + 16, Math.min(h - 4, maxY + pad));
-    return { left, top, width: right - left, height: bottom - top };
+    const rect: ScreenRect = { left, top, width: right - left, height: bottom - top };
+
+    let topSumX = 0;
+    let topCount = 0;
+    const avgX = sumX / pts.length;
+    const avgY = sumY / pts.length;
+    let bestDistSq = Infinity;
+    let surfX = avgX;
+    let surfY = avgY;
+    for (const [sx, sy] of pts) {
+      if (sy <= minY + 8) {
+        topSumX += sx;
+        topCount++;
+      }
+      const dx = sx - avgX;
+      const dy = sy - avgY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        surfX = sx;
+        surfY = sy;
+      }
+    }
+    const topAnchor = {
+      x: Math.max(12, Math.min(viewW - 12, topCount > 0 ? topSumX / topCount : (minX + maxX) * 0.5)),
+      y: Math.max(12, Math.min(h - 12, minY)),
+    };
+    const surfaceAnchor = {
+      x: Math.max(16, Math.min(viewW - 16, surfX)),
+      y: Math.max(16, Math.min(h - 16, surfY)),
+    };
+    return { rect, topAnchor, surfaceAnchor };
+  }
+
+  public projectPartScreenRect(partId: string): ScreenRect | null {
+    return this.projectPartContourAnchor(partId)?.rect ?? null;
   }
 
   private pickDetailedHit(clientX: number, clientY: number): {
@@ -1778,14 +1736,15 @@ export class ViewportEngine {
     const part = hit.partId ? this.loaded?.parts.find((p) => p.id === hit.partId) : undefined;
     const r1 = (n: number) => Math.round(n * 10) / 10;
     if (granularity === 'object' && part) {
-      const box = this.projectPartScreenRect(part.id);
-      if (box) {
+      const proj = this.projectPartContourAnchor(part.id);
+      if (proj) {
         return {
           kind: 'object',
           partId: part.id,
           label: part.name,
           detail: part.dimensionsMm[0] + ' × ' + part.dimensionsMm[1] + ' × ' + part.dimensionsMm[2] + ' mm',
-          rect: box,
+          rect: proj.rect,
+          anchor: proj.topAnchor,
         };
       }
     }
@@ -1840,7 +1799,7 @@ export class ViewportEngine {
       const box = this.projectPartScreenRect(part.id) ?? fallbackRect;
       return {
         rect: box,
-        pin: { x: box.left + box.width, y: box.top },
+        pin: { x: localX, y: localY },
         element: true,
         target: {
           kind: 'object',
@@ -1959,23 +1918,20 @@ export class ViewportEngine {
     const sx = outW / cssW;
     const sy = outH / cssH;
     for (const m of marks) {
-      const x = m.rect.left * sx;
-      const y = m.rect.top * sy;
-      const w = m.rect.width * sx;
-      const h = m.rect.height * sy;
-      ctx.save();
-      ctx.strokeStyle = '#3b82f6';
-      ctx.lineWidth = Math.max(2, 2 * sx);
-      if (m.element) {
-        ctx.fillStyle = 'rgba(59, 130, 246, 0.06)';
-        ctx.setLineDash([]);
-      } else {
+      if (!m.element) {
+        const x = m.rect.left * sx;
+        const y = m.rect.top * sy;
+        const w = m.rect.width * sx;
+        const h = m.rect.height * sy;
+        ctx.save();
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = Math.max(2, 2 * sx);
         ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
         ctx.setLineDash([6 * sx, 4 * sx]);
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x, y, w, h);
+        ctx.restore();
       }
-      ctx.fillRect(x, y, w, h);
-      ctx.strokeRect(x, y, w, h);
-      ctx.restore();
 
       const px = m.pin.x * sx;
       const py = m.pin.y * sy;
@@ -2143,6 +2099,7 @@ export class ViewportEngine {
   public capturePNG(transparent: boolean): string {
     const prevBg = this.scene.background;
     const prevCmpBg = this.compareScene.background;
+    this.exportingCleanPNG = true;
     if (transparent) {
       this.scene.background = null;
       this.compareScene.background = null;
@@ -2150,6 +2107,7 @@ export class ViewportEngine {
     }
     this.renderFrame();
     const dataUrl = this.renderer.domElement.toDataURL('image/png');
+    this.exportingCleanPNG = false;
     if (transparent) {
       this.scene.background = prevBg;
       this.compareScene.background = prevCmpBg;
@@ -2532,6 +2490,17 @@ export class ViewportEngine {
     this.pointerStart = { x: ev.clientX, y: ev.clientY };
     this.pointerLast = { x: ev.clientX, y: ev.clientY };
     this.pointerMoved = false;
+    if (this.viewportHoveredPartId !== null) {
+      this.viewportHoveredPartId = null;
+      this.requestRender();
+    }
+  };
+
+  private onPointerLeave = (): void => {
+    if (this.viewportHoveredPartId !== null) {
+      this.viewportHoveredPartId = null;
+      this.requestRender();
+    }
   };
 
   public startPointerNavigation(ev: PointerEvent): void {
@@ -2574,6 +2543,21 @@ export class ViewportEngine {
       } else {
         this.snapMesh.visible = false;
         this.callbacks.onSnapStateChange?.(false, null);
+        this.requestRender();
+      }
+    } else if (!this.annotatingMode && this.viewMode === 'model' && this.loaded && this.loaded.stats.triangles <= 220_000) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const inside = ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
+      let nextHover: string | null = null;
+      if (inside) {
+        const region = mapClientToViewport(ev.clientX, ev.clientY, rect, this.isSplitCompare());
+        if (region.side === 'primary') {
+          const hits = this.raycastVisibleModel(region.ndc);
+          if (hits.length > 0) nextHover = this.findPartId(hits[0].object);
+        }
+      }
+      if (nextHover !== this.viewportHoveredPartId) {
+        this.viewportHoveredPartId = nextHover;
         this.requestRender();
       }
     }
@@ -2675,6 +2659,41 @@ export class ViewportEngine {
     }
   };
 
+  private renderPartOutlines(cam: THREE.Camera, viewW: number, viewH: number): void {
+    if (this.exportingCleanPNG || !this.loaded || this.viewMode === 'layers') return;
+    const styles = resolvePartOutlineStyles(this.theme);
+    const layers: PartOutlineLayer[] = [];
+    if (this.annotatingMode) {
+      if (this.annotatedPartIds.size > 0) {
+        const rest = new Set<string>();
+        for (const id of this.annotatedPartIds) {
+          if (id !== this.hoveredPartId) rest.add(id);
+        }
+        if (rest.size > 0) layers.push({ partIds: rest, style: styles.annotated });
+      }
+      if (this.hoveredPartId) {
+        layers.push({ partIds: new Set([this.hoveredPartId]), style: styles.annotateHover });
+      }
+    } else {
+      if (this.viewportHoveredPartId && this.viewportHoveredPartId !== this.selectedPartId) {
+        layers.push({ partIds: new Set([this.viewportHoveredPartId]), style: styles.viewportHover });
+      }
+      if (this.selectedPartId) {
+        layers.push({ partIds: new Set([this.selectedPartId]), style: styles.selected });
+      }
+    }
+    if (layers.length === 0) return;
+    this.partOutlinePass.renderLayers(
+      this.renderer,
+      cam,
+      viewW,
+      viewH,
+      this.clipPlanes,
+      (obj) => this.isObjectChainVisible(obj),
+      layers,
+    );
+  }
+
   private renderFrame(): void {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
@@ -2687,6 +2706,7 @@ export class ViewportEngine {
       this.renderer.setViewport(0, 0, half, h);
       this.renderer.setScissor(0, 0, half, h);
       this.renderer.render(this.scene, cam);
+      this.renderPartOutlines(cam, half, h);
       this.renderer.setViewport(half, 0, w - half, h);
       this.renderer.setScissor(half, 0, w - half, h);
       this.renderer.render(this.compareScene, cam);
@@ -2695,6 +2715,7 @@ export class ViewportEngine {
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, w, h);
       this.renderer.render(this.scene, cam);
+      this.renderPartOutlines(cam, w, h);
     }
   }
 
@@ -2745,6 +2766,7 @@ export class ViewportEngine {
     this.resizeObserver.disconnect();
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointerleave', this.onPointerLeave);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('wheel', this.onWheel);
@@ -2752,10 +2774,7 @@ export class ViewportEngine {
     dom.removeEventListener('contextmenu', this.onContextMenu);
     this.clearModelObjects();
     this.clearGroupWithDispose(this.overlayGroup);
-    this.clearGroupWithDispose(this.selectionHighlightGroup);
-    this.clearGroupWithDispose(this.hoverHighlightGroup);
-    for (const edgeGeo of this.highlightEdgeCache.values()) edgeGeo.dispose();
-    this.highlightEdgeCache.clear();
+    this.partOutlinePass.dispose();
     this.clearGroupWithDispose(this.compareOverlayGroup);
     this.clearGroupWithDispose(this.compareSidePivot);
     this.clearGroupWithDispose(this.measureGroup);

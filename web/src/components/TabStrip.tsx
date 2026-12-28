@@ -1,6 +1,6 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import type { AppTarget, DocumentDescriptor } from '../types';
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, CubeIcon, FolderIcon, PlusIcon, RefreshIcon } from './AtlasIcons';
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, CubeIcon, ExternalLinkIcon, FolderIcon, PlusIcon, RefreshIcon } from './AtlasIcons';
 
 interface DocumentSwitcherProps {
   tabs: DocumentDescriptor[];
@@ -97,6 +97,7 @@ export function DocumentSwitcher({
                     <span>Reveal in Finder</span>
                   </DropdownMenu.Item>
                   <DropdownMenu.Item className="caliper-menu-item" onSelect={() => onFileAction(activeTab.id, 'open_default')}>
+                    <ExternalLinkIcon size={13} />
                     <span>Open Default</span>
                   </DropdownMenu.Item>
                   {openWithApps.length > 0 ? (

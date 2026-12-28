@@ -112,6 +112,7 @@ interface AnnotationLayerProps {
   onClose: () => void;
   onHoverAt: (clientX: number, clientY: number, granularity: AnnotationGranularity) => HoverTargetInfo | null;
   onClearHover: () => void;
+  onAnnotatedPartsChange: (partIds: string[]) => void;
   onInspectPoint: (clientX: number, clientY: number, granularity: AnnotationGranularity) => {
     target: AnnotationTarget;
     rect: ScreenRect;
@@ -149,6 +150,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
     onClose,
     onHoverAt,
     onClearHover,
+    onAnnotatedPartsChange,
     onInspectPoint,
     onInspectRegion,
     onGetCameraSnapshot,
@@ -164,6 +166,8 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const onClearHoverRef = useRef(onClearHover);
   onClearHoverRef.current = onClearHover;
+  const onAnnotatedPartsChangeRef = useRef(onAnnotatedPartsChange);
+  onAnnotatedPartsChangeRef.current = onAnnotatedPartsChange;
   const nextIdRef = useRef(1);
   const draftKeyRef = useRef(1);
   const closeTimerRef = useRef(0);
@@ -274,7 +278,27 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
 
   useEffect(() => () => {
     window.clearTimeout(closeTimerRef.current);
+    onAnnotatedPartsChangeRef.current([]);
   }, []);
+
+  const suspended = originalHeld || spaceHeld;
+
+  useEffect(() => {
+    if (!active || suspended || !markersVisible) {
+      onAnnotatedPartsChangeRef.current([]);
+      return;
+    }
+    const ids = new Set<string>();
+    if (draft?.element && draft.target.partId && (!draft.viewSignature || !viewSignature || draft.viewSignature === viewSignature)) {
+      ids.add(draft.target.partId);
+    }
+    for (const ann of annotations) {
+      if (ann.element && ann.target.partId && (!ann.viewSignature || !viewSignature || ann.viewSignature === viewSignature)) {
+        ids.add(ann.target.partId);
+      }
+    }
+    onAnnotatedPartsChangeRef.current(Array.from(ids));
+  }, [active, suspended, markersVisible, draft, annotations, viewSignature]);
 
   if (!active) return null;
 
@@ -513,7 +537,19 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
             : null)
     : null;
 
-  const suspended = originalHeld || spaceHeld;
+  const hoverAnchor = hoverInfo
+    ? (hoverInfo.anchor ?? {
+        x: hoverInfo.rect.left + hoverInfo.rect.width * 0.5,
+        y: hoverInfo.rect.top,
+      })
+    : null;
+  const hoverPillFlipped = Boolean(hoverAnchor && hoverAnchor.y < 38);
+  const hoverPillLeft = hoverAnchor
+    ? Math.max(96, Math.min(bounds.width - 96, hoverAnchor.x))
+    : 0;
+  const hoverPillTop = hoverAnchor
+    ? (hoverPillFlipped ? Math.min(bounds.height - 32, hoverAnchor.y + 14) : Math.max(8, hoverAnchor.y - 10))
+    : 0;
 
   return (
     <Tooltip.Provider delayDuration={250}>
@@ -534,25 +570,32 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
 
       <div ref={layerRef} className="caliper-ann-layer" data-suspended={suspended ? 'true' : undefined}>
         {!suspended && !drag && !draft && hoverInfo ? (
-          <div
-            className="caliper-ann-region"
-            data-hover="true"
-            data-element={hoverInfo.kind === 'object' ? 'true' : undefined}
-            data-point={hoverInfo.kind === 'point' ? 'true' : undefined}
-            style={hoverInfo.rect}
-          >
-            <span className="caliper-ann-hover-tag" data-inside={hoverInfo.rect.top < 28 ? 'true' : undefined}>
+          <>
+            {hoverInfo.kind === 'point' ? (
+              <div className="caliper-ann-region" data-hover="true" data-point="true" style={hoverInfo.rect} />
+            ) : null}
+            <span
+              className="caliper-ann-hover-pill"
+              data-below={hoverPillFlipped ? 'true' : undefined}
+              style={{ left: hoverPillLeft, top: hoverPillTop }}
+            >
               <span>{hoverInfo.label}</span>
               {hoverInfo.detail ? <span className="caliper-ann-hover-detail tabular">{hoverInfo.detail}</span> : null}
             </span>
-          </div>
+          </>
         ) : null}
 
         {!suspended && markersVisible && annotations.map((ann, idx) => {
           if (draft?.id === ann.id || detachedSet.has(ann.id)) return null;
           return (
             <div key={ann.id}>
-              <div className="caliper-ann-region" data-element={ann.element ? 'true' : undefined} style={ann.rect} />
+              {!ann.element ? (
+                <div
+                  className="caliper-ann-region"
+                  data-point={ann.target.kind === 'point' ? 'true' : undefined}
+                  style={ann.rect}
+                />
+              ) : null}
               <Tooltip.Root>
                 <Tooltip.Trigger asChild>
                   <button
@@ -594,13 +637,25 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
           <>
             {!draftDetached && !suspended ? (
               <>
-                <div className="caliper-ann-region" data-element={draft.element ? 'true' : undefined} style={draft.rect}>
-                  {draftTargetBadge ? (
-                    <span className="caliper-ann-hover-tag caliper-ann-draft-tag" data-inside={draft.rect.top + draft.rect.height > bounds.height - 90 ? 'true' : undefined}>
-                      <span>{draftTargetBadge}</span>
-                    </span>
-                  ) : null}
-                </div>
+                {!draft.element ? (
+                  <div
+                    className="caliper-ann-region"
+                    data-point={draft.target.kind === 'point' ? 'true' : undefined}
+                    style={draft.rect}
+                  />
+                ) : null}
+                {draftTargetBadge ? (
+                  <span
+                    className="caliper-ann-hover-pill"
+                    data-below={draft.pin.y < 42 ? 'true' : undefined}
+                    style={{
+                      left: Math.max(96, Math.min(bounds.width - 96, draft.pin.x)),
+                      top: draft.pin.y < 42 ? draft.pin.y + 18 : draft.pin.y - 18,
+                    }}
+                  >
+                    <span>{draftTargetBadge}</span>
+                  </span>
+                ) : null}
                 <span className="caliper-ann-pin" aria-hidden="true" style={{ left: draft.pin.x, top: draft.pin.y }}>
                   {draft.id != null ? annotations.findIndex((a) => a.id === draft.id) + 1 : annotations.length + 1}
                 </span>

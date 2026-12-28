@@ -488,6 +488,7 @@ export interface HoverTargetInfo {
   detail?: string;
   rect: ScreenRect;
   point?: { x: number; y: number };
+  anchor?: { x: number; y: number };
 }
 
 export interface ModelContextContentBlock {
