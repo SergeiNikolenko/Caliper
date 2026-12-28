@@ -137,8 +137,10 @@ func sanitizeDisplayMode(raw string) string {
 	}
 }
 
+var privateKeyReplacer = strings.NewReplacer("_", "", "-", "", " ", "")
+
 func isPrivateStateKey(normKey string) bool {
-	switch strings.ToLower(strings.TrimSpace(normKey)) {
+	switch privateKeyReplacer.Replace(strings.ToLower(strings.TrimSpace(normKey))) {
 	case "path", "filepath", "localpath", "sourcepath", "abspath", "fullpath",
 		"dir", "directory", "rootdir", "url", "uri", "href",
 		"sha256", "streamsha256", "streambytecount", "streamformat",
@@ -189,6 +191,20 @@ func sanitizePublicState(in map[string]any) map[string]any {
 						clean[cleanKey] = SanitizePublicError(s)
 						continue
 					}
+				}
+				if lk == "displaymode" {
+					if s, ok := val.(string); ok {
+						if cleanDM := sanitizeDisplayMode(s); cleanDM != "" {
+							clean[cleanKey] = cleanDM
+						}
+					}
+					continue
+				}
+				if lk == "ready" && depth == 0 {
+					if b, ok := val.(bool); ok {
+						clean[cleanKey] = b
+					}
+					continue
 				}
 				clean[cleanKey] = scrub(val, depth+1)
 			}

@@ -1982,7 +1982,7 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 -------------------------------------------------------------------------------
-Package: Go Standard Library@Go 1.25+
+Package: Go Standard Library@go1.27.5
 License: BSD-3-Clause
 Repository: https://go.dev
 -------------------------------------------------------------------------------

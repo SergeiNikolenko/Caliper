@@ -50,8 +50,9 @@ const (
 )
 
 var (
-	reBlenderVer = regexp.MustCompile(`Blender\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
-	blenderSem   = make(chan struct{}, 1)
+	reBlenderVer   = regexp.MustCompile(`Blender\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
+	blenderSem     = make(chan struct{}, 1)
+	nativeBlendSem = make(chan struct{}, 2)
 )
 
 type limitedBuffer struct {
@@ -158,7 +159,21 @@ func escapeSeatbeltPath(p string) (string, error) {
 	return escaped, nil
 }
 
-func resolveBlenderSandboxPaths(binPath string) (execLiterals []string, readSubpaths []string, readLiterals []string) {
+func resolveBlenderExecutablePath(binPath string) string {
+	absBin, err := filepath.Abs(binPath)
+	if err != nil {
+		absBin = binPath
+	}
+	if realBin, rerr := filepath.EvalSymlinks(absBin); rerr == nil {
+		if realAbs, aerr := filepath.Abs(realBin); aerr == nil {
+			return realAbs
+		}
+		return realBin
+	}
+	return absBin
+}
+
+func resolveBlenderSandboxPathsResolved(realBin string) (execLiterals []string, readSubpaths []string, readLiterals []string) {
 	addUnique := func(dst []string, p string) []string {
 		if p == "" {
 			return dst
@@ -170,18 +185,7 @@ func resolveBlenderSandboxPaths(binPath string) (execLiterals []string, readSubp
 		}
 		return append(dst, p)
 	}
-	absBin, err := filepath.Abs(binPath)
-	if err != nil {
-		absBin = binPath
-	}
-	realBin, err := filepath.EvalSymlinks(binPath)
-	if err != nil {
-		realBin = absBin
-	}
 	execLiterals = addUnique(execLiterals, realBin)
-	if absBin != realBin {
-		execLiterals = addUnique(execLiterals, absBin)
-	}
 	dir := filepath.Dir(realBin)
 	for cur := dir; cur != "/" && cur != "."; cur = filepath.Dir(cur) {
 		if strings.HasSuffix(cur, ".app") {
@@ -199,9 +203,6 @@ func resolveBlenderSandboxPaths(binPath string) (execLiterals []string, readSubp
 		return execLiterals, []string{parent}, nil
 	}
 	readLiterals = addUnique(readLiterals, realBin)
-	if absBin != realBin {
-		readLiterals = addUnique(readLiterals, absBin)
-	}
 	for _, sub := range []string{
 		filepath.Join(parent, "share", "blender"),
 		filepath.Join(parent, "lib", "blender"),
@@ -211,6 +212,10 @@ func resolveBlenderSandboxPaths(binPath string) (execLiterals []string, readSubp
 		}
 	}
 	return execLiterals, readSubpaths, readLiterals
+}
+
+func resolveBlenderSandboxPaths(binPath string) (execLiterals []string, readSubpaths []string, readLiterals []string) {
+	return resolveBlenderSandboxPathsResolved(resolveBlenderExecutablePath(binPath))
 }
 
 func collectParentLiterals(paths []string) []string {
@@ -234,7 +239,11 @@ func collectParentLiterals(paths []string) []string {
 }
 
 func buildMacSandboxProfile(binPath, tmpDir string) (string, error) {
-	execLits, readSubs, readLits := resolveBlenderSandboxPaths(binPath)
+	return buildMacSandboxProfileResolved(resolveBlenderExecutablePath(binPath), tmpDir)
+}
+
+func buildMacSandboxProfileResolved(realBin, tmpDir string) (string, error) {
+	execLits, readSubs, readLits := resolveBlenderSandboxPathsResolved(realBin)
 	tEsc, err := escapeSeatbeltPath(tmpDir)
 	if err != nil {
 		return "", err
@@ -378,6 +387,17 @@ func convertWithBlenderCLI(parentCtx context.Context, path, mode string) ([]byte
 	if bin == "" {
 		return nil, "", errors.New("blender cli not available")
 	}
+	realBin, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return nil, "", errors.New("Blender conversion failed")
+	}
+	realBin, err = filepath.Abs(realBin)
+	if err != nil {
+		return nil, "", errors.New("Blender conversion failed")
+	}
+	if info, serr := os.Stat(realBin); serr != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		return nil, "", errors.New("Blender conversion failed")
+	}
 	absIn, err := filepath.Abs(path)
 	if err != nil {
 		return nil, "", err
@@ -435,14 +455,14 @@ func convertWithBlenderCLI(parentCtx context.Context, path, mode string) ([]byte
 		if _, serr := os.Stat("/usr/bin/sandbox-exec"); serr != nil {
 			return nil, "", errors.New("Blender sandbox is unavailable on macOS")
 		}
-		profile, perr := buildMacSandboxProfile(bin, tmpDir)
+		profile, perr := buildMacSandboxProfileResolved(realBin, tmpDir)
 		if perr != nil {
 			return nil, "", errors.New("Blender conversion failed")
 		}
-		sbArgs := append([]string{"-p", profile, bin}, blenderArgs...)
+		sbArgs := append([]string{"-p", profile, realBin}, blenderArgs...)
 		cmd = exec.CommandContext(ctx, "/usr/bin/sandbox-exec", sbArgs...)
 	} else {
-		cmd = exec.CommandContext(ctx, bin, blenderArgs...)
+		cmd = exec.CommandContext(ctx, realBin, blenderArgs...)
 	}
 	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = []string{
@@ -1084,6 +1104,16 @@ func parseBlendNativeToGLBContext(parentCtx context.Context, path string) ([]byt
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, nativeBlendTimeout)
 	defer cancel()
+
+	select {
+	case nativeBlendSem <- struct{}{}:
+		defer func() { <-nativeBlendSem }()
+	case <-ctx.Done():
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, "", errors.New("operation cancelled")
+		}
+		return nil, "", errors.New("Blender (.blend) parsing timed out")
+	}
 	budget := &blendBudget{ctx: ctx}
 
 	f, err := os.Open(path)

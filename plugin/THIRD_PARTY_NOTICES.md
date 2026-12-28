@@ -82,7 +82,7 @@ Complete verbatim copyright notices and license texts for all bundled packages a
 | `zod` | 4.6.7 | MIT | Copyright (c) 2025 Colin McDonnell |
 | `zod-to-json-schema` | 3.25.2 | ISC | Copyright (c) 2020, Stefan Terdell |
 | `occt-import-js (Open CASCADE Technology WASM, CSP closure-patched JS)` | 0.0.23 | LGPL-2.1 | Copyright (C) 1991, 1999 Free Software Foundation, Inc.; occt-import-js by Viktor Kovacs (wraps Open CASCADE Technology) |
-| `Go Standard Library` | Go 1.25+ | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| `Go Standard Library` | go1.27.5 | BSD-3-Clause | Copyright 2009 The Go Authors. |
 | `github.com/klauspost/compress (zstd)` | v1.21.0 | BSD-3-Clause (zstd; Apache-2.0 applies to gzhttp/* only) | Copyright (c) 2012 The Go Authors; Copyright (c) 2019 Klaus Post. |
 | `Google Draco (glTF WASM decoder)` | bundled via three@0.179.1 | Apache-2.0 | Copyright 2016 The Draco Authors. |
 | `rhino3dm (WASM decoder, CSP closure-patched)` | bundled via three@0.179.1 | MIT | Copyright (c) 2023 Robert McNeel & Associates |

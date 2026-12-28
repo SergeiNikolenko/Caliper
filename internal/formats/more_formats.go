@@ -130,6 +130,9 @@ func inspectUSD(ctx context.Context, path string, s *Summary) error {
 		if err := inspectGLBBytes(glbBytes, s); err != nil {
 			return err
 		}
+		if len(s.Parts) == 0 && s.Triangles == 0 && s.Vertices == 0 {
+			return errors.New("Blender conversion produced no geometry")
+		}
 		schema := "USD (Crate)"
 		if ver != "" {
 			schema = fmt.Sprintf("USD (Crate via Blender %s)", ver)
@@ -168,6 +171,9 @@ func inspectABC(ctx context.Context, path string, s *Summary) error {
 	}
 	if err := inspectGLBBytes(glbBytes, s); err != nil {
 		return err
+	}
+	if len(s.Parts) == 0 && s.Triangles == 0 && s.Vertices == 0 {
+		return errors.New("Blender conversion produced no geometry")
 	}
 	schema := "Alembic"
 	if ver != "" {

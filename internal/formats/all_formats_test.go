@@ -780,6 +780,30 @@ func TestMacOSBlenderSandboxBlocksOutsideRead(t *testing.T) {
 	if len(execLits) == 0 || len(readLits) == 0 {
 		t.Fatalf("expected literal rules for bare blender binary, got exec=%v read=%v", execLits, readLits)
 	}
+
+	// Symlinked Blender path must emit exactly one process-exec rule for the resolved real binary only
+	realBin, _ := filepath.EvalSymlinks(bin)
+	symBin := filepath.Join(base, "blender-symlink")
+	if err := os.Symlink(realBin, symBin); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+	symProfile, serr := buildMacSandboxProfile(symBin, tmpProbe)
+	if serr != nil {
+		t.Fatalf("buildMacSandboxProfile on symlink failed: %v", serr)
+	}
+	if strings.Count(symProfile, "(allow process-exec ") != 1 || strings.Contains(symProfile, symBin) || !strings.Contains(symProfile, realBin) {
+		t.Fatalf("symlinked Blender profile must allow only single resolved executable: %s", symProfile)
+	}
+	t.Setenv("CALIPER_BLENDER_PATH", symBin)
+	if _, _, symRunErr := convertWithBlenderCLI(context.Background(), secretPath, "usd"); symRunErr != nil {
+		t.Fatalf("convertWithBlenderCLI via symlinked binary failed: %v", symRunErr)
+	}
+
+	badABC := filepath.Join(base, "corrupt.abc")
+	_ = os.WriteFile(badABC, append([]byte{79, 103, 97, 119, 97, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}, bytes.Repeat([]byte{0xFF}, 64)...), 0o600)
+	if _, err := InspectFile(badABC); err == nil {
+		t.Fatalf("expected corrupt Alembic file to return an error")
+	}
 	probeScript := `import os, socket, subprocess, sys
 import ctypes
 for path in ("/etc/passwd", "/usr/share/dict/words", "/Users"):

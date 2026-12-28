@@ -239,6 +239,14 @@ async function readGoStdlibLicense() {
   return GO_STDLIB_LICENSE;
 }
 
+function readGoVersion() {
+  try {
+    const v = execFileSync('go', ['env', 'GOVERSION'], { encoding: 'utf8' }).trim();
+    if (v) return v;
+  } catch {}
+  return 'Go 1.25+';
+}
+
 function sanitizeHtmlComment(text) {
   return text.replace(/-{2,}/g, (m) => '='.repeat(m.length)).replace(/\bnew\s+Function\b/g, 'new Func').replace(/\beval\s*\(/g, 'ev (');
 }
@@ -317,6 +325,7 @@ if (isMain) {
   const dracoLicenseText = DRACO_UPSTREAM_LICENSE;
   const occtLicenseText = (await readFile(occtLicenseSrc, 'utf8')).replace(/\r\n/g, '\n').replace(/\n+$/, '');
   const goStdlibLicenseText = await readGoStdlibLicense();
+  const goVersion = readGoVersion();
   const threePkg = JSON.parse(await readFile(path.join(nodeModulesDir, 'three', 'package.json'), 'utf8'));
 
   const extraRecords = [
@@ -330,7 +339,7 @@ if (isMain) {
     },
     {
       name: 'Go Standard Library',
-      version: 'Go 1.25+',
+      version: goVersion,
       license: 'BSD-3-Clause',
       repository: 'https://go.dev',
       copyright: 'Copyright 2009 The Go Authors.',

@@ -14,6 +14,7 @@ bun run build
 cd "$ROOT"
 mkdir -p plugin/bin
 chmod +x plugin/bin/caliper-mcp-launcher
+find "$ROOT/plugin/assets" -name '.DS_Store' -delete
 
 HOST_OS="$(go env GOOS)"
 HOST_ARCH="$(go env GOARCH)"
@@ -34,7 +35,7 @@ for target in "${TARGETS[@]}"; do
   GOARCH="${target#*/}"
   STAGE="$DIST/stage-${GOOS}-${GOARCH}"
   mkdir -p "$STAGE/bin" "$STAGE/assets"
-  CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$STAGE/bin/caliper-mcp" ./cmd/caliper-mcp
+  CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$STAGE/bin/caliper-mcp" ./cmd/caliper-mcp
   chmod +x "$STAGE/bin/caliper-mcp"
   BIN_SHA="$(shasum -a 256 "$STAGE/bin/caliper-mcp" | awk '{print $1}')"
   if [ "$GOOS" = "$HOST_OS" ] && [ "$GOARCH" = "$HOST_ARCH" ]; then
@@ -56,7 +57,7 @@ done
 # Pin all runtime asset hashes (workspace.html, WASM, examples, icons) in checksums.txt
 (
   cd "$ROOT/plugin/assets"
-  LC_ALL=C find . -type f ! -name '.DS_Store' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r rel; do
+  LC_ALL=C find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r rel; do
     ASHA="$(shasum -a 256 "$rel" | awk '{print $1}')"
     printf "%s  asset:%s\n" "$ASHA" "$rel" >> "$ROOT/plugin/bin/checksums.txt"
   done
@@ -73,7 +74,7 @@ fi
 # Package portable OpenAI Codex plugin ZIP (manifest, skills, launcher, checksums, icons, screenshots, notices)
 ZIP_STAGE="$DIST/plugin-zip/caliper"
 mkdir -p "$ZIP_STAGE"
-rsync -a --exclude="bin/caliper-mcp" --exclude="assets/workspace.html" --exclude="assets/wasm" "$ROOT/plugin/" "$ZIP_STAGE/"
+rsync -a --exclude=".DS_Store" --exclude="bin/caliper-mcp" --exclude="assets/workspace.html" --exclude="assets/wasm" "$ROOT/plugin/" "$ZIP_STAGE/"
 cp "$ROOT/LICENSE" "$ROOT/PRIVACY.md" "$ROOT/TERMS.md" "$ZIP_STAGE/"
 ZIP_NAME="caliper-plugin-v${VERSION}.zip"
 (cd "$DIST/plugin-zip" && zip -qrX "$DIST/$ZIP_NAME" caliper)

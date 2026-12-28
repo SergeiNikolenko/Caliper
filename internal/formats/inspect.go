@@ -229,8 +229,9 @@ func SanitizeModelText(raw string, maxRunes int) string {
 	lastSpace := true
 	for _, r := range raw {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0x00ad || r == 0x034f || r == 0x061c || r == 0x180e ||
 			(r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) ||
-			(r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
+			(r >= 0x2060 && r <= 0x206f) || r == 0xfeff {
 			if !lastSpace {
 				if count >= maxRunes {
 					break

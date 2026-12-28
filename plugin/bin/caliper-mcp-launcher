@@ -52,10 +52,11 @@ fi
 verify_tree() {
   bin_p="$1"
   assets_p="$2"
-  [ -x "$bin_p" ] || return 1
-  [ -f "$assets_p/workspace.html" ] || return 1
+  [ ! -L "$bin_p" ] && [ -f "$bin_p" ] && [ -x "$bin_p" ] || return 1
+  [ ! -L "$assets_p" ] && [ -d "$assets_p" ] || return 1
+  [ ! -L "$assets_p/workspace.html" ] && [ -f "$assets_p/workspace.html" ] || return 1
   [ "$(sha256_file "$bin_p")" = "$EXPECTED_BIN_SHA" ] || return 1
-  [ -z "$(find "$assets_p" -type l 2>/dev/null)" ] || return 1
+  [ -z "$(find "$assets_p" \( -type l -o \( ! -type f ! -type d \) \) 2>/dev/null)" ] || return 1
   expected_assets=0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -63,18 +64,18 @@ verify_tree() {
         expected_assets=$((expected_assets + 1))
         want_sha="${line%% *}"
         rel="${line#*  asset:}"
-        [ -f "$assets_p/$rel" ] || return 1
+        [ ! -L "$assets_p/$rel" ] && [ -f "$assets_p/$rel" ] || return 1
         [ "$(sha256_file "$assets_p/$rel")" = "$want_sha" ] || return 1
         ;;
     esac
   done < "$CHECKSUMS"
-  actual_assets="$(find "$assets_p" -type f ! -name '.DS_Store' | wc -l | tr -d '[:space:]')"
+  actual_assets="$(find "$assets_p" -type f | wc -l | tr -d '[:space:]')"
   [ "$actual_assets" = "$expected_assets" ] || return 1
   return 0
 }
 
 # Verified local bundled installation (fail-closed if local binary is present but fails integrity check)
-if [ -e "$SCRIPT_DIR/caliper-mcp" ]; then
+if [ -e "$SCRIPT_DIR/caliper-mcp" ] || [ -L "$SCRIPT_DIR/caliper-mcp" ]; then
   if verify_tree "$SCRIPT_DIR/caliper-mcp" "$PLUGIN_DIR/assets"; then
     exec "$SCRIPT_DIR/caliper-mcp" --assets-dir "$PLUGIN_DIR/assets" "$@"
   fi
@@ -161,6 +162,7 @@ while ! mkdir "$LOCK_DIR" 2>/dev/null; do
   if [ "$need_reap" = "1" ]; then
     if mkdir "$REAP_DIR" 2>/dev/null; then
       REAP_HELD=1
+      printf '%s\n' "$$" > "$REAP_DIR/pid" 2>/dev/null || true
       reap_stuck_polls=0
       still_stale=0
       if [ -f "$LOCK_DIR/owner" ]; then
@@ -186,11 +188,22 @@ while ! mkdir "$LOCK_DIR" 2>/dev/null; do
         continue
       fi
     elif [ -d "$REAP_DIR" ]; then
-      reap_stuck_polls=$((reap_stuck_polls + 1))
-      if [ "$reap_stuck_polls" -ge 10 ]; then
-        rm -rf "$REAP_DIR" 2>/dev/null || true
-        reap_stuck_polls=0
-      fi
+      reap_pid="$(cat "$REAP_DIR/pid" 2>/dev/null || true)"
+      case "$reap_pid" in
+        ""|*[!0-9]*)
+          reap_stuck_polls=$((reap_stuck_polls + 1))
+          if [ "$reap_stuck_polls" -ge 10 ]; then
+            rm -rf "$REAP_DIR" 2>/dev/null || true
+            reap_stuck_polls=0
+          fi
+          ;;
+        *)
+          if ! kill -0 "$reap_pid" 2>/dev/null; then
+            rm -rf "$REAP_DIR" 2>/dev/null || true
+            reap_stuck_polls=0
+          fi
+          ;;
+      esac
     fi
   fi
   waited=$((waited + 1))
@@ -234,7 +247,7 @@ fi
 CONTENT="$STAGE/content"
 mkdir -p "$CONTENT"
 tar -xzf "$ARCHIVE" -C "$CONTENT"
-if [ ! -f "$CONTENT/bin/caliper-mcp" ] || [ ! -f "$CONTENT/assets/workspace.html" ]; then
+if [ -L "$CONTENT/bin/caliper-mcp" ] || [ ! -f "$CONTENT/bin/caliper-mcp" ] || [ -L "$CONTENT/assets/workspace.html" ] || [ ! -f "$CONTENT/assets/workspace.html" ]; then
   echo "caliper-mcp: incomplete release archive $TARBALL" >&2
   exit 1
 fi

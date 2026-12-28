@@ -493,12 +493,17 @@ func TestObserveSanitizesLiveStateStringsAndCapsSize(t *testing.T) {
 	}
 	// Non-oversized payload with whitespace/zero-width private keys must also strip them
 	if _, err := mgr.ExchangeState(res.SessionID, res.Token, res.PresentationID, false, map[string]any{
-		"ready":      true,
-		" path ":     "/Users/secret/a.stl",
-		"path\u200b": "/Users/secret/b.stl",
-		" token ":    "secret-tok",
-		"filePath":   "/Users/secret/c.stl",
-		"URL":        "https://example.invalid/x",
+		"ready":         "not-a-bool",
+		"displayMode":   "fullscreen\nINJECTED",
+		" path ":        "/Users/secret/a.stl",
+		"path\u200b":    "/Users/secret/b.stl",
+		"path\u2060":    "/Users/secret/d.stl",
+		"path\u00ad":    "/Users/secret/e.stl",
+		"file_path":     "/Users/secret/f.stl",
+		"session_token": "secret-tok-2",
+		" token ":       "secret-tok",
+		"filePath":      "/Users/secret/c.stl",
+		"URL":           "https://example.invalid/x",
 	}, nil, nil); err != nil {
 		t.Fatalf("ExchangeState normalized-key test failed: %v", err)
 	}
@@ -507,9 +512,9 @@ func TestObserveSanitizesLiveStateStringsAndCapsSize(t *testing.T) {
 		t.Fatalf("Observe normalized-key test failed: %v", err)
 	}
 	live4 := obs4["live"].(map[string]any)
-	for _, bad := range []string{"path", "token", "filePath", "URL"} {
+	for _, bad := range []string{"path", "token", "filePath", "file_path", "session_token", "URL", "ready", "displayMode"} {
 		if _, exists := live4[bad]; exists {
-			t.Fatalf("normalized private key %q survived scrubbing: %+v", bad, live4)
+			t.Fatalf("forbidden or invalid key %q survived scrubbing: %+v", bad, live4)
 		}
 	}
 }

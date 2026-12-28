@@ -88,7 +88,7 @@ async function main() {
   async function stagePlugin() {
     await rm(stagedPluginRoot, { recursive: true, force: true });
     await mkdir(stagedPluginRoot, { recursive: true });
-    run('rsync', ['-a', '--delete', `${pluginRoot}/`, `${stagedPluginRoot}/`], repoRoot);
+    run('rsync', ['-a', '--delete', '--exclude=.DS_Store', `${pluginRoot}/`, `${stagedPluginRoot}/`], repoRoot);
   }
 
   async function writeMarketplace() {
@@ -127,7 +127,7 @@ async function main() {
     const tomlEnabled = readTomlPluginEnabled(cfg, pluginId);
     if (listRes.status === 0 && listRes.stdout.trim()) {
       const parsed = JSON.parse(listRes.stdout);
-      const items = Array.isArray(parsed) ? parsed : (parsed.plugins || parsed.items || []);
+      const items = Array.isArray(parsed) ? parsed : (parsed.installed || parsed.plugins || parsed.items || []);
       const found = items.find((p) => p.id === pluginId || p.pluginId === pluginId);
       if (!found) {
         throw new Error(`Plugin ${pluginId} was not reported by codex plugin list after installation.`);
