@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const OCCT_MODIFICATION_DATE = '2026-12-28';
 
@@ -307,6 +307,32 @@ if (isMain) {
   const rhinoWasmBytes = await readFile(path.join(rhinoSrcDir, 'rhino3dm.wasm'));
   await writeFile(path.join(rhinoOutDir, 'rhino3dm.js'), rewrittenRhinoJs, 'utf8');
   await writeFile(path.join(rhinoOutDir, 'rhino3dm.wasm'), rhinoWasmBytes);
+
+  const esbuildMod = await import(pathToFileURL(path.join(nodeModulesDir, 'esbuild', 'lib', 'main.js')).href);
+  const exoticOut = path.join(wasmDir, 'exotic-loaders.js');
+  await esbuildMod.build({
+    entryPoints: [path.join(root, 'web', 'src', 'loaders', 'exoticLoadersEntry.ts')],
+    bundle: true,
+    minify: true,
+    format: 'iife',
+    globalName: '__CaliperExoticLoaders',
+    target: 'es2022',
+    outfile: exoticOut,
+    plugins: [{
+      name: 'caliper-three-global',
+      setup(build) {
+        build.onResolve({ filter: /^three$/ }, () => ({ path: 'three', namespace: 'three-global' }));
+        build.onLoad({ filter: /.*/, namespace: 'three-global' }, () => ({
+          contents: 'module.exports = globalThis.__CALIPER_THREE__;',
+          loader: 'js',
+        }));
+      },
+    }],
+  });
+  const exoticCode = await readFile(exoticOut, 'utf8');
+  if (/\bnew\s+Function\b|\beval\s*\(/u.test(exoticCode)) {
+    throw new Error('exotic-loaders.js contains dynamic code evaluation disallowed by host CSP.');
+  }
 
   const webPkg = JSON.parse(await readFile(path.join(root, 'web', 'package.json'), 'utf8'));
   let bundledNames = Object.keys(webPkg.dependencies || {}).filter((d) => d !== 'occt-import-js');

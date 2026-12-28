@@ -103,12 +103,77 @@ export const MATERIAL_DENSITIES: Record<string, number> = {
   'Фанера': 0.65,
 };
 
-function quantKey(x: number, y: number, z: number): string {
-  return `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
-}
+const VERT_EDGE_STRIDE = 1_048_576;
 
-function orderedDirectedEdge(a: string, b: string): { key: string; isFwd: boolean } {
-  return a <= b ? { key: `${a}|${b}`, isFwd: true } : { key: `${b}|${a}`, isFwd: false };
+class QuantVertexTable {
+  private qx: Int32Array;
+  private qy: Int32Array;
+  private qz: Int32Array;
+  public coords: Float64Array;
+  private next: Int32Array;
+  private buckets: Int32Array;
+  private mask: number;
+  private overflow: Map<string, number> | null = null;
+  public count = 0;
+
+  constructor(estVerts: number) {
+    const cap = Math.max(256, estVerts);
+    let bSize = 1024;
+    while (bSize < cap * 2) bSize <<= 1;
+    this.qx = new Int32Array(cap);
+    this.qy = new Int32Array(cap);
+    this.qz = new Int32Array(cap);
+    this.coords = new Float64Array(cap * 3);
+    this.next = new Int32Array(cap);
+    this.buckets = new Int32Array(bSize).fill(-1);
+    this.mask = bSize - 1;
+  }
+
+  private grow(): void {
+    const nextCap = this.qx.length * 2;
+    const nqx = new Int32Array(nextCap); nqx.set(this.qx); this.qx = nqx;
+    const nqy = new Int32Array(nextCap); nqy.set(this.qy); this.qy = nqy;
+    const nqz = new Int32Array(nextCap); nqz.set(this.qz); this.qz = nqz;
+    const ncoords = new Float64Array(nextCap * 3); ncoords.set(this.coords); this.coords = ncoords;
+    const nnext = new Int32Array(nextCap); nnext.set(this.next); this.next = nnext;
+  }
+
+  private allocCoords(x: number, y: number, z: number): number {
+    if (this.count >= this.qx.length) this.grow();
+    const id = this.count++;
+    this.coords[id * 3] = x;
+    this.coords[id * 3 + 1] = y;
+    this.coords[id * 3 + 2] = z;
+    return id;
+  }
+
+  public intern(x: number, y: number, z: number): number {
+    const rx = Math.round(x * 1e4);
+    const ry = Math.round(y * 1e4);
+    const rz = Math.round(z * 1e4);
+    if (rx < -2147483647 || rx > 2147483647 || ry < -2147483647 || ry > 2147483647 || rz < -2147483647 || rz > 2147483647) {
+      if (!this.overflow) this.overflow = new Map();
+      const k = `${rx},${ry},${rz}`;
+      const ex = this.overflow.get(k);
+      if (ex !== undefined) return ex;
+      const id = this.allocCoords(x, y, z);
+      this.overflow.set(k, id);
+      return id;
+    }
+    const h = (Math.imul(rx, 73856093) ^ Math.imul(ry, 19349663) ^ Math.imul(rz, 83492791)) & this.mask;
+    let cur = this.buckets[h];
+    while (cur !== -1) {
+      if (this.qx[cur] === rx && this.qy[cur] === ry && this.qz[cur] === rz) return cur;
+      cur = this.next[cur];
+    }
+    const id = this.allocCoords(x, y, z);
+    this.qx[id] = rx;
+    this.qy[id] = ry;
+    this.qz[id] = rz;
+    this.next[id] = this.buckets[h];
+    this.buckets[h] = id;
+    return id;
+  }
 }
 
 export function isManifoldSolidCapEligible(manifold: ManifoldReport, isPointCloud: boolean): boolean {
@@ -179,18 +244,22 @@ export function analyzeObjectGeometry(root: THREE.Object3D): GeometryStats {
   });
 
   const trackEdges = estimatedTris > 0 && estimatedTris <= MAX_MANIFOLD_TRIANGLES;
-  const edgeDirs = new Map<string, { fwd: number; rev: number }>();
-  const edgeCoords = new Map<string, [number, number, number, number, number, number]>();
-  const vertIds = new Map<string, number>();
-  const ufParent: number[] = [];
-  const triShells: TriShellRecord[] = [];
-  const internVert = (k: string): number => {
-    const existing = vertIds.get(k);
-    if (existing !== undefined) return existing;
-    const id = ufParent.length;
-    vertIds.set(k, id);
-    ufParent.push(id);
-    return id;
+  const vTable = trackEdges ? new QuantVertexTable(Math.min(estimatedTris * 2, 750_000)) : null;
+  const edgeCounts = trackEdges ? new Map<number, number>() : null;
+  let ufParent = trackEdges ? new Int32Array(Math.max(256, Math.min(estimatedTris * 2, 750_000))) : new Int32Array(0);
+  let ufLen = 0;
+  const triVertIdx = trackEdges ? new Int32Array(estimatedTris * 3) : null;
+  const triVols = trackEdges ? new Float64Array(estimatedTris) : null;
+  let trackedTris = 0;
+  const ensureUf = (id: number): void => {
+    if (id < ufLen) return;
+    if (id >= ufParent.length) {
+      const next = new Int32Array(Math.max(ufParent.length * 2, id + 1));
+      next.set(ufParent);
+      ufParent = next;
+    }
+    for (let k = ufLen; k <= id; k++) ufParent[k] = k;
+    ufLen = id + 1;
   };
   const ufFind = (x: number): number => {
     let cur = x;
@@ -204,6 +273,18 @@ export function analyzeObjectGeometry(root: THREE.Object3D): GeometryStats {
     const ra = ufFind(a);
     const rb = ufFind(b);
     if (ra !== rb) ufParent[rb] = ra;
+  };
+  const addEdge = (u: number, v: number): void => {
+    if (u === v || !edgeCounts) return;
+    let lo: number, hi: number, fwd: boolean;
+    if (u < v) { lo = u; hi = v; fwd = true; } else { lo = v; hi = u; fwd = false; }
+    const ek = lo * VERT_EDGE_STRIDE + hi;
+    const prev = edgeCounts.get(ek) || 0;
+    const f = prev >>> 4;
+    const r = prev & 0xf;
+    const nf = fwd ? (f < 3 ? f + 1 : 3) : f;
+    const nr = fwd ? r : (r < 3 ? r + 1 : 3);
+    edgeCounts.set(ek, (nf << 4) | nr);
   };
   const va = new THREE.Vector3();
   const ab = new THREE.Vector3();
@@ -246,45 +327,24 @@ export function analyzeObjectGeometry(root: THREE.Object3D): GeometryStats {
       cross.crossVectors(ab, ac);
       area += 0.5 * cross.length();
 
-      if (trackEdges) {
-        const ka = quantKey(a.x, a.y, a.z);
-        const kb = quantKey(b.x, b.y, b.z);
-        const kc = quantKey(c.x, c.y, c.z);
-        const pairs: [string, string, THREE.Vector3, THREE.Vector3][] = [
-          [ka, kb, a, b],
-          [kb, kc, b, c],
-          [kc, ka, c, a],
-        ];
-        for (const [k1, k2, p1, p2] of pairs) {
-          if (k1 === k2) continue;
-          const { key: ek, isFwd } = orderedDirectedEdge(k1, k2);
-          let ed = edgeDirs.get(ek);
-          if (!ed) {
-            ed = { fwd: 0, rev: 0 };
-            edgeDirs.set(ek, ed);
-            edgeCoords.set(ek, [p1.x, p1.y, p1.z, p2.x, p2.y, p2.z]);
-          }
-          if (isFwd) ed.fwd++;
-          else ed.rev++;
-        }
-        const ia = internVert(ka);
-        const ib = internVert(kb);
-        const ic = internVert(kc);
+      if (trackEdges && vTable && triVertIdx && triVols) {
+        const ia = vTable.intern(a.x, a.y, a.z);
+        const ib = vTable.intern(b.x, b.y, b.z);
+        const ic = vTable.intern(c.x, c.y, c.z);
+        ensureUf(ia);
+        ensureUf(ib);
+        ensureUf(ic);
+        addEdge(ia, ib);
+        addEdge(ib, ic);
+        addEdge(ic, ia);
         ufUnion(ia, ib);
         ufUnion(ib, ic);
-        triShells.push({
-          vIdx: ia,
-          vol: triVol,
-          minX: Math.min(a.x, b.x, c.x),
-          minY: Math.min(a.y, b.y, c.y),
-          minZ: Math.min(a.z, b.z, c.z),
-          maxX: Math.max(a.x, b.x, c.x),
-          maxY: Math.max(a.y, b.y, c.y),
-          maxZ: Math.max(a.z, b.z, c.z),
-          ax: a.x, ay: a.y, az: a.z,
-          bx: b.x, by: b.y, bz: b.z,
-          cx: c.x, cy: c.y, cz: c.z,
-        });
+        const base = trackedTris * 3;
+        triVertIdx[base] = ia;
+        triVertIdx[base + 1] = ib;
+        triVertIdx[base + 2] = ic;
+        triVols[trackedTris] = triVol;
+        trackedTris++;
       }
     });
   });
@@ -322,24 +382,52 @@ export function analyzeObjectGeometry(root: THREE.Object3D): GeometryStats {
     let openEdges = 0;
     let nonManifoldEdges = 0;
     let inconsistentWindingEdges = 0;
-    for (const [ek, ed] of edgeDirs.entries()) {
-      const count = ed.fwd + ed.rev;
+    const vc = vTable!.coords;
+    for (const [ek, packed] of edgeCounts!.entries()) {
+      const fwd = packed >>> 4;
+      const rev = packed & 0xf;
+      const count = fwd + rev;
       if (count === 1) {
         openEdges++;
-        const seg = edgeCoords.get(ek);
-        if (seg) openVerts.push(...seg);
+        const lo = Math.floor(ek / VERT_EDGE_STRIDE);
+        const hi = ek - lo * VERT_EDGE_STRIDE;
+        openVerts.push(vc[lo * 3], vc[lo * 3 + 1], vc[lo * 3 + 2], vc[hi * 3], vc[hi * 3 + 1], vc[hi * 3 + 2]);
       } else if (count > 2) {
         nonManifoldEdges++;
-      } else if (count === 2 && (ed.fwd !== 1 || ed.rev !== 1)) {
+      } else if (count === 2 && (fwd !== 1 || rev !== 1)) {
         inconsistentWindingEdges++;
       }
     }
     let standaloneInvertedShell = false;
     let orientationAmbiguous = false;
-    if (openEdges === 0 && nonManifoldEdges === 0 && inconsistentWindingEdges === 0 && triShells.length > 0) {
+    if (openEdges === 0 && nonManifoldEdges === 0 && inconsistentWindingEdges === 0 && trackedTris > 0 && triVertIdx && triVols) {
+      const shellVols = new Map<number, number>();
+      for (let ti = 0; ti < trackedTris; ti++) {
+        const rootId = ufFind(triVertIdx[ti * 3]);
+        shellVols.set(rootId, (shellVols.get(rootId) || 0) + triVols[ti]);
+      }
+      let hasNegShell = false;
+      for (const sv of shellVols.values()) {
+        if (sv < -1e-6) { hasNegShell = true; break; }
+      }
+      if (hasNegShell) {
       const shells = new Map<number, { vol: number; minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number; tris: TriShellRecord[] }>();
-      for (const t of triShells) {
-        const rootId = ufFind(t.vIdx);
+      for (let ti = 0; ti < trackedTris; ti++) {
+        const base = ti * 3;
+        const ia = triVertIdx[base];
+        const ib = triVertIdx[base + 1];
+        const ic = triVertIdx[base + 2];
+        const ax = vc[ia * 3], ay = vc[ia * 3 + 1], az = vc[ia * 3 + 2];
+        const bx = vc[ib * 3], by = vc[ib * 3 + 1], bz = vc[ib * 3 + 2];
+        const cx = vc[ic * 3], cy = vc[ic * 3 + 1], cz = vc[ic * 3 + 2];
+        const t: TriShellRecord = {
+          vIdx: ia,
+          vol: triVols[ti],
+          minX: Math.min(ax, bx, cx), minY: Math.min(ay, by, cy), minZ: Math.min(az, bz, cz),
+          maxX: Math.max(ax, bx, cx), maxY: Math.max(ay, by, cy), maxZ: Math.max(az, bz, cz),
+          ax, ay, az, bx, by, bz, cx, cy, cz,
+        };
+        const rootId = ufFind(ia);
         const sh = shells.get(rootId);
         if (!sh) {
           shells.set(rootId, { vol: t.vol, minX: t.minX, minY: t.minY, minZ: t.minZ, maxX: t.maxX, maxY: t.maxY, maxZ: t.maxZ, tris: [t] });
@@ -400,6 +488,7 @@ export function analyzeObjectGeometry(root: THREE.Object3D): GeometryStats {
           standaloneInvertedShell = true;
           break;
         }
+      }
       }
     }
     const totalNonManifold = nonManifoldEdges + inconsistentWindingEdges;

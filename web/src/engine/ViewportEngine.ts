@@ -81,8 +81,19 @@ export interface BuildPlateFitInfo {
   overflowAxes: string[];
 }
 
+const buildPlateCanvasCache = new Map<string, HTMLCanvasElement>();
+
 function createBuildPlateTexture(w: number, d: number, surface: Exclude<BuildPlateSurface, 'auto'>, isDark: boolean, label: string): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
+  const cacheKey = `${w}x${d}:${surface}:${isDark ? 1 : 0}:${label}`;
+  const cachedCanvas = buildPlateCanvasCache.get(cacheKey);
+  if (cachedCanvas) {
+    const tex = new THREE.CanvasTexture(cachedCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  }
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size; canvas.height = size;
@@ -147,6 +158,11 @@ function createBuildPlateTexture(w: number, d: number, surface: Exclude<BuildPla
   ctx.fillStyle = pal.accent;
   ctx.font = '500 16px -apple-system, BlinkMacSystemFont, sans-serif';
   ctx.fillText(label, 14, size - 14);
+  if (buildPlateCanvasCache.size >= 8) {
+    const oldest = buildPlateCanvasCache.keys().next().value;
+    if (oldest !== undefined) buildPlateCanvasCache.delete(oldest);
+  }
+  buildPlateCanvasCache.set(cacheKey, canvas);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -247,6 +263,7 @@ export class ViewportEngine {
   private flight: CameraFlight | null = null;
   private callbacks: ViewportCallbacks;
   private rafId = 0;
+  private needsRender = true;
   private resizeObserver: ResizeObserver;
   private disposed = false;
   private activeMediaStream: MediaStream | null = null;
@@ -274,7 +291,6 @@ export class ViewportEngine {
       antialias: true,
       alpha: true,
       stencil: true,
-      preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -351,7 +367,7 @@ export class ViewportEngine {
     dom.addEventListener('contextmenu', this.onContextMenu);
 
     this.rebuildOverlays();
-    this.startLoop();
+    this.requestRender();
   }
 
   private get activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera {
@@ -370,10 +386,9 @@ export class ViewportEngine {
     return this.compareMode === 'side-by-side' && this.comparisonLoaded !== null;
   }
 
-  public resize(): void {
+  private applyCameraFrustum(): void {
     const w = Math.max(this.container.clientWidth, 1);
     const h = Math.max(this.container.clientHeight, 1);
-    this.renderer.setSize(w, h, false);
     const viewW = this.isSplitCompare() ? Math.max(Math.floor(w / 2), 1) : w;
     const aspect = viewW / h;
     this.perspCamera.aspect = aspect;
@@ -385,8 +400,35 @@ export class ViewportEngine {
     this.orthoCamera.updateProjectionMatrix();
   }
 
+  private updateCameraProjection(): void {
+    this.applyCameraFrustum();
+    this.requestRender();
+  }
+
+  private applyCameraPose(pos: THREE.Vector3, target: THREE.Vector3, up: THREE.Vector3, orthoHalfH: number): void {
+    this.target.copy(target);
+    this.perspCamera.position.copy(pos);
+    this.perspCamera.up.copy(up);
+    this.perspCamera.lookAt(this.target);
+    this.updatePerspectiveClipPlanes();
+    this.orthoHalfHeight = Math.max(orthoHalfH, 1);
+    this.orthoCamera.position.copy(pos);
+    this.orthoCamera.up.copy(up);
+    this.orthoCamera.lookAt(this.target);
+  }
+
+  public resize(): void {
+    const w = Math.max(this.container.clientWidth, 1);
+    const h = Math.max(this.container.clientHeight, 1);
+    this.renderer.setSize(w, h, false);
+    this.updateCameraProjection();
+  }
+
   public renderNow(): void {
+    this.needsRender = false;
     this.renderFrame();
+    this.emitViewCubeMatrix();
+    this.emitProjectedMeasurements();
   }
 
   private updatePerspectiveClipPlanes(): void {
@@ -406,7 +448,7 @@ export class ViewportEngine {
     this.orthoCamera.position.copy(this.perspCamera.position);
     this.orthoCamera.up.copy(this.perspCamera.up);
     this.orthoCamera.lookAt(this.target);
-    this.resize();
+    this.updateCameraProjection();
   }
 
   private syncPerspFromOrtho(): void {
@@ -418,7 +460,7 @@ export class ViewportEngine {
     this.perspCamera.up.copy(this.orthoCamera.up);
     this.perspCamera.lookAt(this.target);
     this.updatePerspectiveClipPlanes();
-    this.resize();
+    this.updateCameraProjection();
   }
 
   public setTheme(theme: 'light' | 'dark'): void {
@@ -689,6 +731,7 @@ export class ViewportEngine {
     } else {
       action.paused = true;
     }
+    this.requestRender();
   }
 
   private isPartUserVisible(obj: THREE.Object3D): boolean {
@@ -836,6 +879,7 @@ export class ViewportEngine {
     });
     this.rebuildPartHighlightGroup(this.selectionHighlightGroup, this.selectedPartId, false);
     this.rebuildPartHighlightGroup(this.hoverHighlightGroup, this.hoveredPartId, true);
+    this.requestRender();
   }
 
   private getCachedHighlightEdges(geom: THREE.BufferGeometry): THREE.EdgesGeometry | null {
@@ -920,6 +964,7 @@ export class ViewportEngine {
     if (this.hoveredPartId === partId) return;
     this.hoveredPartId = partId;
     this.rebuildPartHighlightGroup(this.hoverHighlightGroup, partId, true);
+    this.requestRender();
   }
 
   private findPartId(obj: THREE.Object3D): string | null {
@@ -1074,6 +1119,7 @@ export class ViewportEngine {
     if (this.openEdgeLines) {
       this.openEdgeLines.visible = !showingLayers && this.overlays.openEdges;
     }
+    this.requestRender();
     if (!showingLayers || !this.gcodeData || !this.gcodeExtrudeMesh) return;
     const layers = this.gcodeData.layers;
     const idx = Math.max(0, Math.min(layers.length - 1, this.gcodeMaxLayer - 1));
@@ -1319,6 +1365,7 @@ export class ViewportEngine {
         this.overlayGroup.add(helper);
       }
     }
+    this.requestRender();
   }
 
   public setClipping(next: ClippingState): void {
@@ -1498,6 +1545,7 @@ export class ViewportEngine {
     this.applyShading();
     this.rebuildOverhangs();
     this.rebuildClipCaps();
+    this.requestRender();
   }
 
   public setPartVisibility(partId: string, visible: boolean): void {
@@ -2169,6 +2217,7 @@ export class ViewportEngine {
         this.perspCamera.lookAt(this.target);
         this.orthoCamera.position.copy(this.perspCamera.position);
         this.orthoCamera.lookAt(this.target);
+        this.renderFrame();
         if (t < 1 && !this.disposed) {
           requestAnimationFrame(step);
         } else if (rec.state !== 'inactive') {
@@ -2183,16 +2232,8 @@ export class ViewportEngine {
     const cam = this.activeCamera;
     if (!animate || this.prefersReducedMotion()) {
       this.flight = null;
-      this.target.copy(toTarget);
-      this.perspCamera.position.copy(toPos);
-      this.perspCamera.up.copy(toUp);
-      this.perspCamera.lookAt(this.target);
-      this.updatePerspectiveClipPlanes();
-      this.orthoHalfHeight = Math.max(toOrthoHalfH, 1);
-      this.orthoCamera.position.copy(toPos);
-      this.orthoCamera.up.copy(toUp);
-      this.orthoCamera.lookAt(this.target);
-      this.resize();
+      this.applyCameraPose(toPos, toTarget, toUp, toOrthoHalfH);
+      this.updateCameraProjection();
       return;
     }
     this.flight = {
@@ -2207,6 +2248,7 @@ export class ViewportEngine {
       fromOrthoHalfH: this.orthoHalfHeight,
       toOrthoHalfH: Math.max(toOrthoHalfH, 1),
     };
+    this.requestRender();
   }
 
   private orbitBy(dx: number, dy: number): void {
@@ -2301,7 +2343,6 @@ export class ViewportEngine {
       this.target.add(shift);
       this.orthoCamera.position.add(shift);
       this.orthoCamera.lookAt(this.target);
-      this.resize();
       this.syncPerspFromOrtho();
       return;
     }
@@ -2486,6 +2527,7 @@ export class ViewportEngine {
           this.measureGroup.add(loop);
         }
       }
+    this.requestRender();
     }
   }
 
@@ -2533,9 +2575,11 @@ export class ViewportEngine {
           pick.viewLeft + (proj.x * 0.5 + 0.5) * pick.viewWidth,
           (-proj.y * 0.5 + 0.5) * rect.height,
         ]);
+        this.requestRender();
       } else {
         this.snapMesh.visible = false;
         this.callbacks.onSnapStateChange?.(false, null);
+        this.requestRender();
       }
     }
   };
@@ -2589,32 +2633,37 @@ export class ViewportEngine {
     ev.preventDefault();
   };
 
-  private startLoop(): void {
-    const tick = () => {
-      if (this.disposed) return;
-      this.rafId = requestAnimationFrame(tick);
-      const dt = this.clock.getDelta();
-      if (this.mixer && this.animPlaying) {
-        this.mixer.update(dt);
-      }
-      if (this.flight) {
-        const elapsed = performance.now() - this.flight.startTime;
-        const rawT = Math.min(1, elapsed / this.flight.durationMs);
-        const t = 1 - Math.pow(1 - rawT, 3);
-        const pos = new THREE.Vector3().lerpVectors(this.flight.fromPos, this.flight.toPos, t);
-        const tgt = new THREE.Vector3().lerpVectors(this.flight.fromTarget, this.flight.toTarget, t);
-        const up = new THREE.Vector3().lerpVectors(this.flight.fromUp, this.flight.toUp, t).normalize();
-        this.target.copy(tgt);
-        this.perspCamera.position.copy(pos);
-        this.perspCamera.up.copy(up);
-        this.perspCamera.lookAt(this.target);
-        this.orthoHalfHeight = THREE.MathUtils.lerp(this.flight.fromOrthoHalfH, this.flight.toOrthoHalfH, t);
-        this.orthoCamera.position.copy(pos);
-        this.orthoCamera.up.copy(up);
-        this.orthoCamera.lookAt(this.target);
-        this.resize();
-        if (rawT >= 1) this.flight = null;
-      }
+  private requestRender(): void {
+    if (this.disposed) return;
+    this.needsRender = true;
+    if (this.rafId !== 0) return;
+    this.clock.getDelta();
+    this.rafId = requestAnimationFrame(this.onFrame);
+  }
+
+  private onFrame = (): void => {
+    this.rafId = 0;
+    if (this.disposed) return;
+    const animating = Boolean(this.flight || (this.mixer && this.animPlaying));
+    if (this.mixer && this.animPlaying) {
+      this.mixer.update(this.clock.getDelta());
+      this.needsRender = true;
+    }
+    if (this.flight) {
+      const elapsed = performance.now() - this.flight.startTime;
+      const rawT = Math.min(1, elapsed / this.flight.durationMs);
+      const t = 1 - Math.pow(1 - rawT, 3);
+      const pos = new THREE.Vector3().lerpVectors(this.flight.fromPos, this.flight.toPos, t);
+      const tgt = new THREE.Vector3().lerpVectors(this.flight.fromTarget, this.flight.toTarget, t);
+      const up = new THREE.Vector3().lerpVectors(this.flight.fromUp, this.flight.toUp, t).normalize();
+      const orthoH = THREE.MathUtils.lerp(this.flight.fromOrthoHalfH, this.flight.toOrthoHalfH, t);
+      this.applyCameraPose(pos, tgt, up, orthoH);
+      this.applyCameraFrustum();
+      this.needsRender = true;
+      if (rawT >= 1) this.flight = null;
+    }
+    if (this.needsRender || animating) {
+      this.needsRender = false;
       this.renderFrame();
       this.emitViewCubeMatrix();
       this.emitProjectedMeasurements();
@@ -2625,9 +2674,11 @@ export class ViewportEngine {
           this.callbacks.onCameraChange(sig);
         }
       }
-    };
-    this.rafId = requestAnimationFrame(tick);
-  }
+    }
+    if (this.flight || (this.mixer && this.animPlaying) || this.needsRender) {
+      this.rafId = requestAnimationFrame(this.onFrame);
+    }
+  };
 
   private renderFrame(): void {
     const w = this.container.clientWidth;

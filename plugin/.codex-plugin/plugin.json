@@ -1,6 +1,6 @@
 {
   "name": "caliper",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local 3D, CAD, Blender, USD, 3D-printing, scan, voxel, and Bazis-Mebelshchik furniture viewer for Codex: inspect BLEND, STL, 3MF, AMF, G-code/BGCode layers, OBJ, GLB/GLTF/VRM (Draco+Meshopt), USDZ/USD, ABC, PLY, STEP/IGES/BREP, Rhino 3DM, DXF/DAE/KMZ/WRL/X3D/FBX/3DS/LWO/OFF/VTK/VOX/PCD/PTS/BVH, and Bazis scripts/cutlists in a native side pane.",
   "author": {
     "name": "Sergei Nikolenko",

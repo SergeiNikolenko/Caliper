@@ -7,6 +7,19 @@ import type { FilamentInfo, FurnitureMetadata, GcodeToolpathData, MaterialSummar
 
 const WORKER_TIMEOUT_MS = 45_000;
 const BAZIS_WORKER_TIMEOUT_MS = 15_000;
+const INLINE_STL_MAX_BYTES = 2 * 1024 * 1024;
+
+let warmWorker: Worker | null = null;
+let warmWorkerBusy = false;
+
+function acquireWorker(): { worker: Worker; shared: boolean } {
+  if (!warmWorkerBusy) {
+    if (!warmWorker) warmWorker = new ParseWorker();
+    warmWorkerBusy = true;
+    return { worker: warmWorker, shared: true };
+  }
+  return { worker: new ParseWorker(), shared: false };
+}
 
 function runParseWorker<T>(
   payload: {
@@ -24,10 +37,24 @@ function runParseWorker<T>(
 ): Promise<T> {
   if (signal?.aborted) return Promise.reject(new DOMException('Model load aborted.', 'AbortError'));
   return new Promise<T>((resolve, reject) => {
-    const worker = new ParseWorker();
+    const { worker, shared } = acquireWorker();
     let settled = false;
-    const cleanup = () => { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', onAbort); worker.terminate(); };
-    const finishErr = (err: Error) => { if (settled) return; settled = true; cleanup(); reject(err); };
+    const cleanup = (terminate: boolean) => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+      if (terminate || !shared) {
+        worker.terminate();
+        if (shared) {
+          warmWorker = null;
+          warmWorkerBusy = false;
+        }
+      } else {
+        warmWorkerBusy = false;
+      }
+    };
+    const finishErr = (err: Error) => { if (settled) return; settled = true; cleanup(true); reject(err); };
     const onAbort = () => finishErr(new DOMException('Model load aborted.', 'AbortError'));
     signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => finishErr(new Error('Model parsing timed out after ' + (timeoutMs / 1000) + 's.')), timeoutMs);
@@ -39,7 +66,7 @@ function runParseWorker<T>(
       gcode?: GcodeToolpathData;
       bazis?: { furniture: FurnitureMetadata; materials: MaterialSummary[] };
     }>) => {
-      if (settled) return; settled = true; cleanup();
+      if (settled) return; settled = true; cleanup(false);
       if (!ev.data?.ok) { reject(new Error(ev.data?.error || 'Model parsing failed.')); return; }
       if (payload.kind === 'stl') resolve(new Float32Array(ev.data.positions!) as unknown as T);
       else if (payload.kind === 'gcode' || payload.kind === '3mf-gcode') resolve(ev.data.gcode as unknown as T);
@@ -58,6 +85,7 @@ function runParseWorker<T>(
 
 export async function parseSTLAsync(bytes: Uint8Array, unitScale: number, signal?: AbortSignal): Promise<Float32Array> {
   if (signal?.aborted) throw new DOMException('Model load aborted.', 'AbortError');
+  if (bytes.byteLength <= INLINE_STL_MAX_BYTES) return parseSTLPositions(bytes, unitScale);
   if (typeof Worker !== 'undefined') return runParseWorker<Float32Array>({ kind: 'stl', unitScale }, bytes, signal);
   return parseSTLPositions(bytes, unitScale);
 }

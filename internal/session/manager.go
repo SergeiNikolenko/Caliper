@@ -12,9 +12,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,14 +32,15 @@ const (
 	MaxSessionBytes    = 128 << 20
 	MaxAssetBytes      = 32 << 20
 	MinChunkBytes      = 64 << 10
-	MaxChunkBytes      = 512 << 10
-	DefaultChunkBytes  = 192 << 10
+	MaxChunkBytes      = 1 << 20
+	DefaultChunkBytes  = 512 << 10
+	InlineOpenMaxBytes = 1536 << 10
 	MaxRecentFiles     = 24
 	MaxClosedTabs      = 12
-	MaxLiveSessions    = 32
+	MaxLiveSessions    = 64
 	MaxLiveStateBytes  = 128 << 10
 	closedSessionTTL   = 5 * time.Minute
-	idleSessionTTL     = 30 * time.Minute
+	idleSessionTTL     = 7 * 24 * time.Hour
 )
 
 type pinnedFile struct {
@@ -267,6 +271,8 @@ type Document struct {
 	companionFiles map[string]pinnedFile
 	companionBytes int64
 	streamBytes    []byte
+	inlineBytes    []byte
+	needsRepin     bool
 }
 
 func (d Document) ToPublic() PublicDocument {
@@ -369,6 +375,7 @@ type OpenOptions struct {
 	DisplayMode   string
 	Entrypoint    string
 	OpenRequestID string
+	FastOpen      bool
 }
 
 type OpenResult struct {
@@ -381,6 +388,7 @@ type OpenResult struct {
 	DocsVersion     uint64
 	Documents       []Document
 	PublicDocuments []PublicDocument
+	InlineBytes     map[string]string
 }
 
 type ChunkResult struct {
@@ -393,28 +401,331 @@ type ChunkResult struct {
 type Manager struct {
 	mu           sync.Mutex
 	recentMu     sync.Mutex
+	persistMu    sync.Mutex
 	sessions     map[string]*Session
 	assetsDir    string
+	snapshotRoot string
 	recentPath   string
+	sessionsPath string
 	allowedAsset map[string]string
 	assetCache   map[string]pinnedFile
 }
 
 func NewManager(assetsDir, recentPath string) *Manager {
-	allowed := map[string]string{
-		"wasm/occt-import-js.js":           filepath.Join(assetsDir, "wasm", "occt-import-js.js"),
-		"wasm/occt-import-js.wasm":         filepath.Join(assetsDir, "wasm", "occt-import-js.wasm"),
-		"wasm/draco/draco_wasm_wrapper.js": filepath.Join(assetsDir, "wasm", "draco", "draco_wasm_wrapper.js"),
-		"wasm/draco/draco_decoder.wasm":    filepath.Join(assetsDir, "wasm", "draco", "draco_decoder.wasm"),
-		"wasm/rhino3dm/rhino3dm.js":        filepath.Join(assetsDir, "wasm", "rhino3dm", "rhino3dm.js"),
-		"wasm/rhino3dm/rhino3dm.wasm":      filepath.Join(assetsDir, "wasm", "rhino3dm", "rhino3dm.wasm"),
+	effectiveAssets := assetsDir
+	var snapshotRoot string
+	var sessionsPath string
+	if recentPath != "" {
+		baseDir := filepath.Dir(recentPath)
+		sessionsPath = filepath.Join(baseDir, "sessions.json")
+		if snapDir, err := createAssetsSnapshot(assetsDir, filepath.Join(baseDir, "runtime-snapshots")); err == nil && snapDir != "" {
+			effectiveAssets = snapDir
+			snapshotRoot = snapDir
+		}
 	}
-	return &Manager{
+	allowed := map[string]string{
+		"wasm/occt-import-js.js":           filepath.Join(effectiveAssets, "wasm", "occt-import-js.js"),
+		"wasm/occt-import-js.wasm":         filepath.Join(effectiveAssets, "wasm", "occt-import-js.wasm"),
+		"wasm/draco/draco_wasm_wrapper.js": filepath.Join(effectiveAssets, "wasm", "draco", "draco_wasm_wrapper.js"),
+		"wasm/draco/draco_decoder.wasm":    filepath.Join(effectiveAssets, "wasm", "draco", "draco_decoder.wasm"),
+		"wasm/rhino3dm/rhino3dm.js":        filepath.Join(effectiveAssets, "wasm", "rhino3dm", "rhino3dm.js"),
+		"wasm/rhino3dm/rhino3dm.wasm":      filepath.Join(effectiveAssets, "wasm", "rhino3dm", "rhino3dm.wasm"),
+		"wasm/exotic-loaders.js":           filepath.Join(effectiveAssets, "wasm", "exotic-loaders.js"),
+	}
+	m := &Manager{
 		sessions:     make(map[string]*Session),
-		assetsDir:    assetsDir,
+		assetsDir:    effectiveAssets,
+		snapshotRoot: snapshotRoot,
 		recentPath:   recentPath,
+		sessionsPath: sessionsPath,
 		allowedAsset: allowed,
 		assetCache:   make(map[string]pinnedFile, len(allowed)),
+	}
+	m.loadPersistedSessions()
+	return m
+}
+
+func (m *Manager) EffectiveAssetsDir() string {
+	return m.assetsDir
+}
+
+func (m *Manager) Close() {
+	if m.snapshotRoot != "" {
+		_ = os.RemoveAll(m.snapshotRoot)
+	}
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func cleanupOrphanSnapshots(baseDir string) {
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "pid-") {
+			continue
+		}
+		rest := strings.TrimPrefix(e.Name(), "pid-")
+		dash := strings.IndexByte(rest, '-')
+		if dash <= 0 {
+			continue
+		}
+		pid, err := strconv.Atoi(rest[:dash])
+		if err != nil || pid <= 0 || !processAlive(pid) {
+			_ = os.RemoveAll(filepath.Join(baseDir, e.Name()))
+		}
+	}
+}
+
+func copyDirFallback(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, in)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	})
+}
+
+func cloneSubdir(src, dst string) error {
+	if runtime.GOOS == "darwin" {
+		if err := exec.Command("/bin/cp", "-cR", src, dst).Run(); err == nil {
+			return nil
+		}
+	}
+	return copyDirFallback(src, dst)
+}
+
+func createAssetsSnapshot(assetsDir, baseDir string) (string, error) {
+	wasmSrc := filepath.Join(assetsDir, "wasm")
+	exSrc := filepath.Join(assetsDir, "examples")
+	wsSrc := filepath.Join(assetsDir, "workspace.html")
+	hasWasm := false
+	if info, err := os.Stat(wasmSrc); err == nil && info.IsDir() {
+		hasWasm = true
+	}
+	hasEx := false
+	if info, err := os.Stat(exSrc); err == nil && info.IsDir() {
+		hasEx = true
+	}
+	hasWs := false
+	if info, err := os.Stat(wsSrc); err == nil && info.Mode().IsRegular() {
+		hasWs = true
+	}
+	if !hasWasm && !hasEx && !hasWs {
+		return "", nil
+	}
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return "", err
+	}
+	cleanupOrphanSnapshots(baseDir)
+	snapDir := filepath.Join(baseDir, fmt.Sprintf("pid-%d-%s", os.Getpid(), NewUUID()[:8]))
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
+		return "", err
+	}
+	if hasWasm {
+		if err := cloneSubdir(wasmSrc, filepath.Join(snapDir, "wasm")); err != nil {
+			_ = os.RemoveAll(snapDir)
+			return "", err
+		}
+	}
+	if hasEx {
+		if err := cloneSubdir(exSrc, filepath.Join(snapDir, "examples")); err != nil {
+			_ = os.RemoveAll(snapDir)
+			return "", err
+		}
+	}
+	if hasWs {
+		if err := cloneSubdir(wsSrc, filepath.Join(snapDir, "workspace.html")); err != nil {
+			_ = os.RemoveAll(snapDir)
+			return "", err
+		}
+	}
+	return snapDir, nil
+}
+
+type persistedDoc struct {
+	ID              string   `json:"id"`
+	Label           string   `json:"label"`
+	Path            string   `json:"path"`
+	Format          string   `json:"format"`
+	ByteCount       int64    `json:"byteCount"`
+	SHA256          string   `json:"sha256"`
+	StreamFormat    string   `json:"streamFormat,omitempty"`
+	StreamByteCount int64    `json:"streamByteCount,omitempty"`
+	StreamSHA256    string   `json:"streamSha256,omitempty"`
+	ModTimeMs       int64    `json:"modTimeMs"`
+	Companions      []string `json:"companions,omitempty"`
+}
+
+type persistedSession struct {
+	SessionID      string         `json:"sessionId"`
+	Token          string         `json:"token"`
+	PresentationID string         `json:"presentationId"`
+	Fingerprint    string         `json:"fingerprint"`
+	Entrypoint     string         `json:"entrypoint,omitempty"`
+	DisplayMode    string         `json:"displayMode"`
+	DocsVersion    uint64         `json:"docsVersion"`
+	LastActivityMs int64          `json:"lastActivityMs"`
+	Documents      []persistedDoc `json:"documents"`
+}
+
+func (m *Manager) loadPersistedSessions() {
+	if m.sessionsPath == "" {
+		return
+	}
+	data, err := os.ReadFile(m.sessionsPath)
+	if err != nil {
+		return
+	}
+	var stored []persistedSession
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return
+	}
+	now := time.Now()
+	for _, ps := range stored {
+		if ps.SessionID == "" || ps.Token == "" || ps.PresentationID == "" {
+			continue
+		}
+		lastAct := time.UnixMilli(ps.LastActivityMs)
+		if ps.LastActivityMs <= 0 || now.Sub(lastAct) > idleSessionTTL {
+			continue
+		}
+		docs := make([]Document, 0, len(ps.Documents))
+		var total int64
+		for _, pd := range ps.Documents {
+			if pd.ID == "" || pd.Path == "" {
+				continue
+			}
+			docs = append(docs, Document{
+				ID:              pd.ID,
+				Label:           pd.Label,
+				Path:            pd.Path,
+				Format:          pd.Format,
+				ByteCount:       pd.ByteCount,
+				SHA256:          pd.SHA256,
+				StreamFormat:    pd.StreamFormat,
+				StreamByteCount: pd.StreamByteCount,
+				StreamSHA256:    pd.StreamSHA256,
+				ModTimeMs:       pd.ModTimeMs,
+				Companions:      append([]string(nil), pd.Companions...),
+				needsRepin:      true,
+			})
+			total += pd.ByteCount + pd.StreamByteCount
+		}
+		ver := ps.DocsVersion
+		if ver == 0 {
+			ver = 1
+		}
+		m.sessions[ps.SessionID] = &Session{
+			SessionID:      ps.SessionID,
+			Token:          ps.Token,
+			PresentationID: ps.PresentationID,
+			Fingerprint:    ps.Fingerprint,
+			Entrypoint:     ps.Entrypoint,
+			DisplayMode:    ps.DisplayMode,
+			Documents:      docs,
+			DocsVersion:    ver,
+			TotalBytes:     total,
+			LastActivity:   lastAct,
+			waiters:        make(map[string]chan ActionOutcome),
+		}
+	}
+	m.pruneLocked(now)
+}
+
+func (m *Manager) snapshotPersistedLocked() []persistedSession {
+	if m.sessionsPath == "" {
+		return nil
+	}
+	out := make([]persistedSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		if s.Closed {
+			continue
+		}
+		docs := make([]persistedDoc, 0, len(s.Documents))
+		for _, d := range s.Documents {
+			docs = append(docs, persistedDoc{
+				ID:              d.ID,
+				Label:           d.Label,
+				Path:            d.Path,
+				Format:          d.Format,
+				ByteCount:       d.ByteCount,
+				SHA256:          d.SHA256,
+				StreamFormat:    d.StreamFormat,
+				StreamByteCount: d.StreamByteCount,
+				StreamSHA256:    d.StreamSHA256,
+				ModTimeMs:       d.ModTimeMs,
+				Companions:      append([]string(nil), d.Companions...),
+			})
+		}
+		out = append(out, persistedSession{
+			SessionID:      s.SessionID,
+			Token:          s.Token,
+			PresentationID: s.PresentationID,
+			Fingerprint:    s.Fingerprint,
+			Entrypoint:     s.Entrypoint,
+			DisplayMode:    s.DisplayMode,
+			DocsVersion:    s.DocsVersion,
+			LastActivityMs: s.LastActivity.UnixMilli(),
+			Documents:      docs,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LastActivityMs > out[j].LastActivityMs })
+	if len(out) > MaxLiveSessions {
+		out = out[:MaxLiveSessions]
+	}
+	return out
+}
+
+func (m *Manager) writePersistedSessions(items []persistedSession) {
+	if m.sessionsPath == "" {
+		return
+	}
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+	m.mu.Lock()
+	items = m.snapshotPersistedLocked()
+	m.mu.Unlock()
+	_ = os.MkdirAll(filepath.Dir(m.sessionsPath), 0o700)
+	data, err := json.Marshal(items)
+	if err != nil {
+		return
+	}
+	tmp := m.sessionsPath + ".tmp." + NewUUID()
+	if err := os.WriteFile(tmp, data, 0o600); err == nil {
+		_ = os.Rename(tmp, m.sessionsPath)
 	}
 }
 
@@ -441,63 +752,76 @@ func statIdentity(info os.FileInfo) (uint64, uint64, error) {
 	return uint64(st.Dev), uint64(st.Ino), nil
 }
 
-func pinAndHashFile(path string, maxBytes int64, allowSymlink bool) (pinnedFile, string, error) {
+func pinAndHashFileWithInline(path string, maxBytes int64, allowSymlink bool, inlineLimit int64) (pinnedFile, string, []byte, error) {
 	if strings.TrimSpace(path) == "" || len(path) > 4096 {
-		return pinnedFile{}, "", errors.New("file path must be non-empty and at most 4096 characters")
+		return pinnedFile{}, "", nil, errors.New("file path must be non-empty and at most 4096 characters")
 	}
 	var real string
 	var err error
 	if allowSymlink {
 		real, err = filepath.EvalSymlinks(path)
 		if err != nil {
-			return pinnedFile{}, "", safeFSOpenError(err)
+			return pinnedFile{}, "", nil, safeFSOpenError(err)
 		}
 		real, err = filepath.Abs(real)
 		if err != nil {
-			return pinnedFile{}, "", errors.New("could not resolve file path")
+			return pinnedFile{}, "", nil, errors.New("could not resolve file path")
 		}
 	} else {
 		real, err = filepath.Abs(path)
 		if err != nil {
-			return pinnedFile{}, "", errors.New("could not resolve file path")
+			return pinnedFile{}, "", nil, errors.New("could not resolve file path")
 		}
 		linfo, err := os.Lstat(real)
 		if err != nil {
-			return pinnedFile{}, "", safeFSOpenError(err)
+			return pinnedFile{}, "", nil, safeFSOpenError(err)
 		}
 		if linfo.Mode()&os.ModeSymlink != 0 {
-			return pinnedFile{}, "", errors.New("authorized file was replaced by a symlink")
+			return pinnedFile{}, "", nil, errors.New("authorized file was replaced by a symlink")
 		}
 	}
 
 	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return pinnedFile{}, "", safeFSOpenError(err)
+		return pinnedFile{}, "", nil, safeFSOpenError(err)
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return pinnedFile{}, "", errors.New("could not inspect file")
+		return pinnedFile{}, "", nil, errors.New("could not inspect file")
 	}
 	if !info.Mode().IsRegular() {
-		return pinnedFile{}, "", errors.New("path is not a regular file")
+		return pinnedFile{}, "", nil, errors.New("path is not a regular file")
 	}
 	if info.Size() > maxBytes {
-		return pinnedFile{}, "", fmt.Errorf("file exceeds %d MiB limit", maxBytes>>20)
+		return pinnedFile{}, "", nil, fmt.Errorf("file exceeds %d MiB limit", maxBytes>>20)
 	}
 	dev, ino, err := statIdentity(info)
 	if err != nil {
-		return pinnedFile{}, "", err
+		return pinnedFile{}, "", nil, err
 	}
 
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return pinnedFile{}, "", err
-	}
-	if n > maxBytes || n != info.Size() {
-		return pinnedFile{}, "", errors.New("file size changed during inspection")
+	var inlineData []byte
+	if inlineLimit > 0 && info.Size() <= inlineLimit {
+		raw, rerr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		if rerr != nil {
+			return pinnedFile{}, "", nil, rerr
+		}
+		if int64(len(raw)) > maxBytes || int64(len(raw)) != info.Size() {
+			return pinnedFile{}, "", nil, errors.New("file size changed during inspection")
+		}
+		_, _ = h.Write(raw)
+		inlineData = raw
+	} else {
+		n, cerr := io.Copy(h, io.LimitReader(f, maxBytes+1))
+		if cerr != nil {
+			return pinnedFile{}, "", nil, cerr
+		}
+		if n > maxBytes || n != info.Size() {
+			return pinnedFile{}, "", nil, errors.New("file size changed during inspection")
+		}
 	}
 	pf := pinnedFile{
 		Path:      real,
@@ -506,7 +830,23 @@ func pinAndHashFile(path string, maxBytes int64, allowSymlink bool) (pinnedFile,
 		Size:      info.Size(),
 		ModTimeNs: info.ModTime().UnixNano(),
 	}
-	return pf, hex.EncodeToString(h.Sum(nil)), nil
+	return pf, hex.EncodeToString(h.Sum(nil)), inlineData, nil
+}
+
+func pinAndHashFile(path string, maxBytes int64, allowSymlink bool) (pinnedFile, string, error) {
+	pf, digest, _, err := pinAndHashFileWithInline(path, maxBytes, allowSymlink, 0)
+	return pf, digest, err
+}
+
+func needsFullInspectForFastOpen(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".blend", ".usdc", ".usdz", ".abc", ".bgcode",
+		".obj", ".gltf", ".dae", ".wrl", ".3ds", ".lwo",
+		".js", ".bscript", ".xml", ".bxml", ".csv":
+		return true
+	default:
+		return false
+	}
 }
 
 func canonicalizeModelPath(p string) (string, error) {
@@ -537,11 +877,28 @@ func canonicalizeModelPath(p string) (string, error) {
 	return real, nil
 }
 
-func buildDocument(ctx context.Context, path string, allowSymlink bool) (Document, error) {
+func buildDocumentWithOptions(ctx context.Context, path string, allowSymlink bool, fastOpen bool, inlineLimit int64) (Document, error) {
 	if !formats.IsSupported(path) {
 		return Document{}, fmt.Errorf("unsupported 3D file extension: %s", filepath.Ext(path))
 	}
-	srcPin, digest, err := pinAndHashFile(path, MaxFileBytes, allowSymlink)
+	if fastOpen && !needsFullInspectForFastOpen(path) {
+		srcPin, digest, inlineData, err := pinAndHashFileWithInline(path, MaxFileBytes, allowSymlink, inlineLimit)
+		if err != nil {
+			return Document{}, err
+		}
+		return Document{
+			ID:          NewUUID(),
+			Label:       filepath.Base(srcPin.Path),
+			Path:        srcPin.Path,
+			Format:      formats.FormatOf(srcPin.Path),
+			ByteCount:   srcPin.Size,
+			SHA256:      digest,
+			ModTimeMs:   srcPin.ModTimeNs / int64(time.Millisecond),
+			source:      srcPin,
+			inlineBytes: inlineData,
+		}, nil
+	}
+	srcPin, digest, inlineData, err := pinAndHashFileWithInline(path, MaxFileBytes, allowSymlink, inlineLimit)
 	if err != nil {
 		return Document{}, err
 	}
@@ -549,7 +906,6 @@ func buildDocument(ctx context.Context, path string, allowSymlink bool) (Documen
 	if err != nil {
 		return Document{}, err
 	}
-	// Verify file identity did not swap between pin and inspection.
 	if err := verifyPinnedUnchanged(srcPin, MaxFileBytes); err != nil {
 		return Document{}, err
 	}
@@ -613,6 +969,11 @@ func buildDocument(ctx context.Context, path string, allowSymlink bool) (Documen
 		sum := sha256.Sum256(streamBytes)
 		streamHash = hex.EncodeToString(sum[:])
 		summary.StreamBytes = nil
+		if inlineLimit > 0 && streamSize <= inlineLimit {
+			inlineData = streamBytes
+		} else {
+			inlineData = nil
+		}
 	}
 
 	return Document{
@@ -632,7 +993,12 @@ func buildDocument(ctx context.Context, path string, allowSymlink bool) (Documen
 		companionFiles:  compFiles,
 		companionBytes:  compBytes,
 		streamBytes:     streamBytes,
+		inlineBytes:     inlineData,
 	}, nil
+}
+
+func buildDocument(ctx context.Context, path string, allowSymlink bool) (Document, error) {
+	return buildDocumentWithOptions(ctx, path, allowSymlink, false, 0)
 }
 
 func verifyPinnedUnchanged(pf pinnedFile, maxBytes int64) error {
@@ -794,24 +1160,73 @@ func (m *Manager) OpenContext(ctx context.Context, opts OpenOptions) (*OpenResul
 		m.pruneLocked(time.Now())
 		if existing, ok := m.sessions[reqIDKey]; ok {
 			res, err := m.reuseSessionLocked(existing, fp)
+			var persisted []persistedSession
+			if err == nil {
+				persisted = m.snapshotPersistedLocked()
+			}
 			m.mu.Unlock()
+			if err == nil {
+				m.writePersistedSessions(persisted)
+			}
 			return res, err
 		}
 		m.mu.Unlock()
 	}
 
-	docs := make([]Document, 0, len(canonPaths))
-	var totalBytes int64
-	for _, p := range canonPaths {
-		doc, err := buildDocument(ctx, p, true)
-		if err != nil {
-			return nil, err
+	inlineLimit := int64(0)
+	if opts.FastOpen && len(canonPaths) == 1 {
+		inlineLimit = InlineOpenMaxBytes
+	}
+	docs := make([]Document, len(canonPaths))
+	if len(canonPaths) <= 1 {
+		for i, p := range canonPaths {
+			doc, err := buildDocumentWithOptions(ctx, p, true, opts.FastOpen, inlineLimit)
+			if err != nil {
+				return nil, err
+			}
+			docs[i] = doc
 		}
+	} else {
+		type buildRes struct {
+			doc Document
+			err error
+		}
+		results := make([]buildRes, len(canonPaths))
+		sem := make(chan struct{}, min(4, len(canonPaths)))
+		var wg sync.WaitGroup
+		for i, p := range canonPaths {
+			wg.Add(1)
+			go func(idx int, path string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				doc, err := buildDocumentWithOptions(ctx, path, true, opts.FastOpen, 0)
+				results[idx] = buildRes{doc: doc, err: err}
+			}(i, p)
+		}
+		wg.Wait()
+		for i, r := range results {
+			if r.err != nil {
+				return nil, r.err
+			}
+			docs[i] = r.doc
+		}
+	}
+	var totalBytes int64
+	var inlineMap map[string]string
+	for i := range docs {
+		doc := &docs[i]
 		totalBytes += doc.totalBytes()
 		if totalBytes > MaxSessionBytes {
 			return nil, fmt.Errorf("workspace exceeds %d MiB total limit", MaxSessionBytes>>20)
 		}
-		docs = append(docs, doc)
+		if len(doc.inlineBytes) > 0 {
+			if inlineMap == nil {
+				inlineMap = make(map[string]string, 1)
+			}
+			inlineMap[doc.ID] = base64.StdEncoding.EncodeToString(doc.inlineBytes)
+			doc.inlineBytes = nil
+		}
 	}
 
 	now := time.Now()
@@ -820,7 +1235,14 @@ func (m *Manager) OpenContext(ctx context.Context, opts OpenOptions) (*OpenResul
 	if reqIDKey != "" {
 		if existing, ok := m.sessions[reqIDKey]; ok {
 			res, err := m.reuseSessionLocked(existing, fp)
+			var persisted []persistedSession
+			if err == nil {
+				persisted = m.snapshotPersistedLocked()
+			}
 			m.mu.Unlock()
+			if err == nil {
+				m.writePersistedSessions(persisted)
+			}
 			return res, err
 		}
 	}
@@ -853,8 +1275,11 @@ func (m *Manager) OpenContext(ctx context.Context, opts OpenOptions) (*OpenResul
 		DocsVersion:     sess.DocsVersion,
 		Documents:       docsCopy,
 		PublicDocuments: publicDocs(docsCopy),
+		InlineBytes:     inlineMap,
 	}
+	persisted := m.snapshotPersistedLocked()
 	m.mu.Unlock()
+	m.writePersistedSessions(persisted)
 
 	for _, doc := range docsCopy {
 		m.recordRecent(doc)
@@ -947,7 +1372,9 @@ func (m *Manager) AddFilesContext(ctx context.Context, sessionID string, paths [
 	}
 	sess.LastActivity = time.Now()
 	allDocs := cloneDocs(sess.Documents)
+	persisted := m.snapshotPersistedLocked()
 	m.mu.Unlock()
+	m.writePersistedSessions(persisted)
 
 	for _, doc := range toAppend {
 		m.recordRecent(doc)
@@ -994,6 +1421,9 @@ func (m *Manager) ReplaceDocumentContext(ctx context.Context, sessionID, targetD
 	sess.DocsVersion++
 	sess.LastActivity = time.Now()
 	out := cloneDoc(doc)
+	m.mu.Unlock()
+	m.writePersistedSessions(nil)
+	m.mu.Lock()
 	return &out, nil
 }
 
@@ -1155,7 +1585,61 @@ func readPinnedChunk(pf pinnedFile, maxBytes int64, offset int64, chunkBytes int
 	}, nil
 }
 
+func (m *Manager) ensureDocumentPinned(ctx context.Context, sessionID, token, presentationID, docID string) error {
+	m.mu.Lock()
+	sess, err := m.authorizeLocked(sessionID, token, presentationID)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	var targetPath, expectedSHA string
+	needs := false
+	found := false
+	for _, d := range sess.Documents {
+		if d.ID == docID {
+			found = true
+			if d.needsRepin {
+				needs = true
+				targetPath = d.Path
+				expectedSHA = d.SHA256
+			}
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !found {
+		return errors.New("document not found in session")
+	}
+	if !needs {
+		return nil
+	}
+	rebuilt, err := buildDocumentWithOptions(ctx, targetPath, true, true, 0)
+	if err != nil {
+		return err
+	}
+	if expectedSHA != "" && rebuilt.SHA256 != expectedSHA {
+		return errors.New("authorized file changed on disk; reload to read the updated version")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sess, err = m.authorizeLocked(sessionID, token, presentationID)
+	if err != nil {
+		return err
+	}
+	for i := range sess.Documents {
+		if sess.Documents[i].ID == docID {
+			rebuilt.ID = docID
+			sess.Documents[i] = rebuilt
+			return nil
+		}
+	}
+	return errors.New("document not found in session")
+}
+
 func (m *Manager) ReadSourceChunk(sessionID, token, presentationID, docID string, offset int64, chunkBytes int) (*ChunkResult, error) {
+	if err := m.ensureDocumentPinned(context.Background(), sessionID, token, presentationID, docID); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	sess, err := m.authorizeLocked(sessionID, token, presentationID)
 	if err != nil {
@@ -1213,6 +1697,9 @@ func readMemoryChunk(data []byte, offset int64, chunkBytes int) (*ChunkResult, e
 }
 
 func (m *Manager) ReadCompanionChunk(sessionID, token, presentationID, docID, relPath string, offset int64, chunkBytes int) (*ChunkResult, error) {
+	if err := m.ensureDocumentPinned(context.Background(), sessionID, token, presentationID, docID); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	sess, err := m.authorizeLocked(sessionID, token, presentationID)
 	if err != nil {
@@ -1346,7 +1833,12 @@ func (m *Manager) SyncTabs(sessionID, token, presentationID string, req TabSyncR
 	}
 
 	sess.DocsVersion++
-	return cloneDocs(sess.Documents), sess.DocsVersion, nil
+	docsOut := cloneDocs(sess.Documents)
+	verOut := sess.DocsVersion
+	m.mu.Unlock()
+	m.writePersistedSessions(nil)
+	m.mu.Lock()
+	return docsOut, verOut, nil
 }
 
 type ExchangeReply struct {
@@ -1400,6 +1892,9 @@ func (m *Manager) ExchangeState(sessionID, token, presentationID string, closeFl
 			delete(sess.waiters, id)
 		}
 		sess.pendingActions = nil
+		m.mu.Unlock()
+		m.writePersistedSessions(nil)
+		m.mu.Lock()
 		return &ExchangeReply{Closed: true}, nil
 	}
 	if sess.Closed {

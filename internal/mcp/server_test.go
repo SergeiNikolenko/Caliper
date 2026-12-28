@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,5 +193,55 @@ func TestServeStdioCancelsOnContextAndExitsOnEOF(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 4*time.Second {
 		t.Fatalf("ServeStdio EOF waited too long for stuck request: %v", elapsed)
+	}
+}
+
+func TestResourceReadSurvivesDeletedAssetsDirAndOpenFileInlinesSmallFiles(t *testing.T) {
+	tmp := t.TempDir()
+	assetsCopy := filepath.Join(tmp, "assets")
+	if err := os.MkdirAll(filepath.Join(assetsCopy, "examples"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsCopy, "workspace.html"), []byte("<!doctype html><html><body>ok</body></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cubeBytes, err := os.ReadFile(serverTestRepo(t, "plugin/assets/examples/calibration-cube.stl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsCopy, "examples", "calibration-cube.stl"), cubeBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(assetsCopy, filepath.Join(tmp, "state", "recent.json"), nil)
+	defer srv.Close()
+
+	if err := os.RemoveAll(assetsCopy); err != nil {
+		t.Fatal(err)
+	}
+	resResp := callReq(t, srv, "resources/read", map[string]any{"uri": WorkspaceURI})
+	if resResp.Error != nil {
+		t.Fatalf("resources/read failed after assets dir removal: %+v", resResp.Error)
+	}
+	exResp := callReq(t, srv, "tools/call", map[string]any{
+		"name":      "caliper.open_viewer",
+		"arguments": map[string]any{"example": "calibration-cube"},
+	})
+	if exResp.Error != nil || exResp.Result.(map[string]any)["isError"] == true {
+		t.Fatalf("bundled example failed after assets dir removal: %+v", exResp)
+	}
+
+	openFileResp := callReq(t, srv, "tools/call", map[string]any{
+		"name":      "caliper.open_file",
+		"arguments": map[string]any{"file": map[string]any{"name": "calibration-cube.stl", "resourceUri": "file:///x"}},
+		"_meta":     map[string]any{"openai/resource": map[string]any{"path": serverTestRepo(t, "plugin/assets/examples/calibration-cube.stl")}},
+	})
+	resMap := openFileResp.Result.(map[string]any)
+	meta := resMap["_meta"].(map[string]any)
+	if meta["inlineBytes"] == nil {
+		t.Fatalf("expected private _meta.inlineBytes on small open_file, got %+v", meta)
+	}
+	scJSON, _ := json.Marshal(resMap["structuredContent"])
+	if strings.Contains(string(scJSON), "inlineBytes") {
+		t.Fatalf("structuredContent must never contain inlineBytes")
 	}
 }

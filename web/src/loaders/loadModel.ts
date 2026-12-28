@@ -3,19 +3,12 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
-import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
-import { VRMLLoader } from 'three/examples/jsm/loaders/VRMLLoader.js';
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
-import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
-import { LWOLoader } from 'three/examples/jsm/loaders/LWOLoader.js';
-import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
-import { VOXLoader, VOXMesh, type Chunk } from 'three/examples/jsm/loaders/VOXLoader.js';
-import { PCDLoader } from 'three/examples/jsm/loaders/PCDLoader.js';
-import { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { Chunk } from 'three/examples/jsm/loaders/VOXLoader.js';
 import { assembleFurnitureScene, buildFurnitureFromCSV, parseBazisXML, parseFurnitureCSVText } from './bazisLoader';
 import { parseDXFToGroup } from './dxfLoader';
 import { attachNamedPart, normalizeRelativePath } from './archiveUtils';
+import { loadExoticLoaders } from './exoticLoaderBridge';
 import {
   createOfflineDracoLoader,
   createVertexColorMesh,
@@ -516,18 +509,20 @@ export async function loadModel(opts: LoadModelOptions): Promise<LoadedModel> {
       const parsed = parseX3DToGroup(opts.bytes, UNIT_SCALE[opts.unit]);
       root = parsed.root; partObjects = parsed.partObjects; hasSourceMaterials = true;
     } else if (fmt === 'kmz') {
-      const parsed = parseKMZToGroup(opts.bytes, blobUrls);
+      const parsed = await parseKMZToGroup(opts.bytes, blobUrls, opts.stepLoader, opts.signal);
       root = parsed.root; partObjects = parsed.partObjects; hasSourceMaterials = true;
     } else if (fmt === 'usd' || fmt === 'usda' || fmt === 'usdc' || fmt === 'usdz') {
       const parsed = parseUSDArchiveOrText(opts.bytes, blobUrls);
       root = parsed.root; partObjects = parsed.partObjects; hasSourceMaterials = true;
     } else if (fmt === '3ds') {
+      const { TDSLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const manager = await createCompanionManager(opts, blobUrls);
       const scene = new TDSLoader(manager).parse(toArrayBuffer(opts.bytes), '');
       if (UNIT_SCALE[opts.unit] !== 1) scene.scale.setScalar(UNIT_SCALE[opts.unit]);
       attachExchangeScene(scene, root, partObjects, '3ds');
       hasSourceMaterials = true;
     } else if (fmt === 'lwo') {
+      const { LWOLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const manager = await createCompanionManager(opts, blobUrls);
       const res = new LWOLoader(manager).parse(toArrayBuffer(opts.bytes), '', opts.fileName);
       const group = new THREE.Group();
@@ -536,6 +531,7 @@ export async function loadModel(opts: LoadModelOptions): Promise<LoadedModel> {
       attachExchangeScene(group, root, partObjects, 'lwo');
       hasSourceMaterials = true;
     } else if (fmt === 'vtk') {
+      const { VTKLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const vtkBytes = opts.bytes.byteLength < 256
         ? (() => { const pad = new Uint8Array(256); pad.set(opts.bytes); pad.fill(0x0a, opts.bytes.byteLength); return pad; })()
         : opts.bytes;
@@ -546,6 +542,7 @@ export async function loadModel(opts: LoadModelOptions): Promise<LoadedModel> {
       if (UNIT_SCALE[opts.unit] !== 1) mesh.scale.setScalar(UNIT_SCALE[opts.unit]);
       attachNamedPart(root, partObjects, mesh, 'vtk-0', opts.fileName);
     } else if (fmt === 'vox') {
+      const { VOXLoader, VOXMesh } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const chunks = new VOXLoader().parse(toArrayBuffer(opts.bytes)) as Chunk[];
       let idx = 0;
       for (const chunk of chunks) {
@@ -561,6 +558,7 @@ export async function loadModel(opts: LoadModelOptions): Promise<LoadedModel> {
       if (idx === 0) throw new Error('MagicaVoxel file contains no voxel chunks.');
       hasSourceMaterials = true;
     } else if (fmt === 'pcd') {
+      const { PCDLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const pts = new PCDLoader().parse(toArrayBuffer(opts.bytes));
       isPointCloud = true;
       hasVertexColors = Boolean(pts.geometry.getAttribute('color'));
@@ -574,6 +572,7 @@ export async function loadModel(opts: LoadModelOptions): Promise<LoadedModel> {
       root = parsed.root; partObjects = parsed.partObjects;
       isPointCloud = true; hasVertexColors = parsed.hasVertexColors;
     } else if (fmt === 'bvh') {
+      const { BVHLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const parsed = new BVHLoader().parse(new TextDecoder('utf-8', { fatal: false }).decode(opts.bytes));
       const rootBone = parsed.skeleton.bones[0];
       if (!rootBone) throw new Error('BVH file contains no skeleton joints.');
@@ -626,16 +625,19 @@ export async function loadModel(opts: LoadModelOptions): Promise<LoadedModel> {
       const parsed = parseDXFToGroup(opts.bytes);
       root = parsed.root; partObjects = parsed.partObjects; hasSourceMaterials = true;
     } else if (fmt === 'dae') {
+      const { ColladaLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const manager = await createCompanionManager(opts, blobUrls);
       const res = new ColladaLoader(manager).parse(new TextDecoder().decode(opts.bytes), '');
       attachExchangeScene(res.scene, root, partObjects, 'dae');
       hasSourceMaterials = true;
     } else if (fmt === 'wrl') {
+      const { VRMLLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const manager = await createCompanionManager(opts, blobUrls);
       const scene = new VRMLLoader(manager).parse(new TextDecoder().decode(opts.bytes), '');
       attachExchangeScene(scene, root, partObjects, 'wrl');
       hasSourceMaterials = true;
     } else if (fmt === 'fbx') {
+      const { FBXLoader } = await loadExoticLoaders(opts.stepLoader, opts.signal);
       const manager = new THREE.LoadingManager();
       manager.setURLModifier(makeStrictURLModifier('', new Map(), new Set(), false));
       const scene = new FBXLoader(manager).parse(toArrayBuffer(opts.bytes), '');

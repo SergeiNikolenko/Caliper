@@ -518,3 +518,54 @@ func TestObserveSanitizesLiveStateStringsAndCapsSize(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionPersistenceAcrossRestartAndFastOpen(t *testing.T) {
+	dir := t.TempDir()
+	assetsDir := testRepoFile(t, "plugin/assets")
+	recentPath := filepath.Join(dir, "recent.json")
+	stlPath := filepath.Join(dir, "cube.stl")
+	origSTL, err := os.ReadFile(testRepoFile(t, "plugin/assets/examples/calibration-cube.stl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stlPath, origSTL, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr1 := NewManager(assetsDir, recentPath)
+	defer mgr1.Close()
+	res, err := mgr1.Open(OpenOptions{Paths: []string{stlPath}, Entrypoint: "file", FastOpen: true})
+	if err != nil {
+		t.Fatalf("FastOpen failed: %v", err)
+	}
+	doc := res.Documents[0]
+	if len(res.InlineBytes[doc.ID]) == 0 {
+		t.Fatal("expected inlineBytes for small FastOpen file")
+	}
+	decodedInline, err := base64.StdEncoding.DecodeString(res.InlineBytes[doc.ID])
+	if err != nil || len(decodedInline) != len(origSTL) {
+		t.Fatalf("inlineBytes mismatch: len=%d want=%d err=%v", len(decodedInline), len(origSTL), err)
+	}
+
+	mgr2 := NewManager(assetsDir, recentPath)
+	defer mgr2.Close()
+	chunk, err := mgr2.ReadSourceChunk(res.SessionID, res.Token, res.PresentationID, doc.ID, 0, DefaultChunkBytes)
+	if err != nil {
+		t.Fatalf("restored session ReadSourceChunk failed: %v", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+	if err != nil || len(raw) != len(origSTL) {
+		t.Fatalf("restored chunk mismatch: len=%d want=%d err=%v", len(raw), len(origSTL), err)
+	}
+	if _, err := mgr2.ReadSourceChunk(res.SessionID, "wrong-token", res.PresentationID, doc.ID, 0, DefaultChunkBytes); err == nil {
+		t.Fatal("restored session must reject wrong token")
+	}
+	if _, err := mgr2.ExchangeState(res.SessionID, res.Token, res.PresentationID, true, nil, nil, nil); err != nil {
+		t.Fatalf("close restored session failed: %v", err)
+	}
+	mgr3 := NewManager(assetsDir, recentPath)
+	defer mgr3.Close()
+	if _, err := mgr3.ReadSourceChunk(res.SessionID, res.Token, res.PresentationID, doc.ID, 0, DefaultChunkBytes); err == nil {
+		t.Fatal("closed session must not resurrect after restart")
+	}
+}

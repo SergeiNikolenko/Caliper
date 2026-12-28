@@ -22,7 +22,7 @@ import (
 const (
 	ServerName        = "caliper"
 	ServerTitle       = "Caliper"
-	ServerVersion     = "0.1.1"
+	ServerVersion     = "0.1.2"
 	WorkspaceURI      = "ui://caliper/workspace-v1.html"
 	ResourceMimeType  = "text/html;profile=mcp-app"
 	maxStdioLineBytes = 16 << 20
@@ -53,10 +53,11 @@ type RPCError struct {
 }
 
 type Server struct {
-	manager   *session.Manager
-	macBridge *macos.Bridge
-	assetsDir string
-	iconURI   string
+	manager       *session.Manager
+	macBridge     *macos.Bridge
+	assetsDir     string
+	iconURI       string
+	workspaceHTML string
 }
 
 func NewServer(assetsDir, recentPath string, macBridge *macos.Bridge) *Server {
@@ -67,15 +68,28 @@ func NewServer(assetsDir, recentPath string, macBridge *macos.Bridge) *Server {
 	if svg, err := os.ReadFile(filepath.Join(assetsDir, "composer-icon.svg")); err == nil && len(svg) > 0 {
 		iconURI = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svg)
 	}
+	workspaceHTML := ""
+	if html, err := os.ReadFile(filepath.Join(assetsDir, "workspace.html")); err == nil && len(html) > 0 {
+		workspaceHTML = string(html)
+	}
 	return &Server{
-		manager:   session.NewManager(assetsDir, recentPath),
-		macBridge: macBridge,
-		assetsDir: assetsDir,
-		iconURI:   iconURI,
+		manager:       session.NewManager(assetsDir, recentPath),
+		macBridge:     macBridge,
+		assetsDir:     assetsDir,
+		iconURI:       iconURI,
+		workspaceHTML: workspaceHTML,
 	}
 }
 
-func (s *Server) AssetsDir() string { return s.assetsDir }
+func (s *Server) AssetsDir() string { return s.manager.EffectiveAssetsDir() }
+
+func (s *Server) WorkspaceHTML() string { return s.workspaceHTML }
+
+func (s *Server) Close() {
+	if s.manager != nil {
+		s.manager.Close()
+	}
+}
 
 func (s *Server) icons() []map[string]any {
 	if s.iconURI == "" {
@@ -298,7 +312,7 @@ func (s *Server) handleInitialize(raw json.RawMessage) map[string]any {
 			"resources": map[string]any{"listChanged": true},
 		},
 		"serverInfo":   serverInfo,
-		"instructions": "Use Caliper to open local 3D, CAD, Blender, USD, 3D-printing, scan, voxel, and furniture models (.blend, .stl, .3mf, .amf, .gcode, .bgcode, .obj, .glb, .gltf, .vrm, .usdz, .usd, .usda, .usdc, .abc, .ply, .step, .stp, .iges, .igs, .brep, .3dm, .dxf, .dae, .kmz, .wrl, .x3d, .fbx, .3ds, .lwo, .off, .vtk, .vox, .pcd, .pts, .bvh, and Bazis-Mebelshchik .js/.bscript/.xml/.bxml/.csv) in the Codex side pane via caliper.open_viewer. Reuse the returned sessionId with caliper.observe_viewer and caliper.control_viewer to inspect tabs, plates, sliced G-code layers, furniture materials/edge banding, reload modified files, toggle shading/overhangs/clipping planes, or capture PNG views. Binary geometry streams privately to the UI outside model context.",
+		"instructions": "Use Caliper for local 3D, CAD, Blender, USD, 3D-printing, scan, voxel, and furniture models (.blend, .stl, .3mf, .amf, .gcode, .bgcode, .obj, .glb, .gltf, .vrm, .usdz, .usd, .usda, .usdc, .abc, .ply, .step, .stp, .iges, .igs, .brep, .3dm, .dxf, .dae, .kmz, .wrl, .x3d, .fbx, .3ds, .lwo, .off, .vtk, .vox, .pcd, .pts, .bvh, and Bazis-Mebelshchik .js/.bscript/.xml/.bxml/.csv). In Codex Desktop, prefer opening workspace files as native Codex system tabs via open_in_codex (one file per system tab, using Caliper file entrypoint with zero duplicate tab bars). Use caliper.open_viewer when programmatic observation/control/capture (caliper.observe_viewer, caliper.control_viewer), bundled examples, or side-by-side two-model comparison is needed. Binary geometry streams privately to the UI outside model context.",
 	}
 }
 
@@ -319,16 +333,20 @@ func (s *Server) handleResourceRead(raw json.RawMessage) (map[string]any, error)
 	if err := json.Unmarshal(raw, &params); err != nil || params.URI != WorkspaceURI {
 		return nil, errors.New("unknown resource URI")
 	}
-	htmlPath := filepath.Join(s.assetsDir, "workspace.html")
-	data, err := os.ReadFile(htmlPath)
-	if err != nil {
-		return nil, errors.New("workspace bundle not found")
+	htmlText := s.workspaceHTML
+	if htmlText == "" {
+		htmlPath := filepath.Join(s.assetsDir, "workspace.html")
+		data, err := os.ReadFile(htmlPath)
+		if err != nil {
+			return nil, errors.New("workspace bundle not found")
+		}
+		htmlText = string(data)
 	}
 	return map[string]any{
 		"contents": []map[string]any{{
 			"uri":      WorkspaceURI,
 			"mimeType": ResourceMimeType,
-			"text":     string(data),
+			"text":     htmlText,
 			"_meta": map[string]any{
 				"ui": map[string]any{
 					"csp": map[string]any{
@@ -500,7 +518,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"reload":         map[string]any{"type": "boolean"},
 					"documentId":     map[string]any{"type": "string"},
 					"offset":         map[string]any{"type": "integer", "minimum": 0},
-					"chunkBytes":     map[string]any{"type": "integer", "minimum": 65536, "maximum": 524288},
+					"chunkBytes":     map[string]any{"type": "integer", "minimum": 65536, "maximum": 1048576},
 					"state":          map[string]any{"type": "object"},
 					"completed":      map[string]any{"type": "object"},
 					"tabSync":        map[string]any{"type": "object"},
@@ -568,6 +586,18 @@ func (s *Server) openToolResult(res *session.OpenResult) map[string]any {
 	if err != nil {
 		return toolError(fmt.Sprintf("could not encode viewer summary: %v", err))
 	}
+	meta := map[string]any{
+		"session": map[string]any{
+			"sessionId":      res.SessionID,
+			"token":          res.Token,
+			"presentationId": res.PresentationID,
+			"docsVersion":    res.DocsVersion,
+		},
+		"documents": res.Documents,
+	}
+	if len(res.InlineBytes) > 0 {
+		meta["inlineBytes"] = res.InlineBytes
+	}
 	return map[string]any{
 		"content": []map[string]any{{
 			"type":        "text",
@@ -575,15 +605,7 @@ func (s *Server) openToolResult(res *session.OpenResult) map[string]any {
 			"annotations": map[string]any{"audience": []string{"assistant"}},
 		}},
 		"structuredContent": public,
-		"_meta": map[string]any{
-			"session": map[string]any{
-				"sessionId":      res.SessionID,
-				"token":          res.Token,
-				"presentationId": res.PresentationID,
-				"docsVersion":    res.DocsVersion,
-			},
-			"documents": res.Documents,
-		},
+		"_meta":             meta,
 	}
 }
 
@@ -618,7 +640,7 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (map[s
 			if !ok {
 				return toolError("unknown example; use calibration-cube or dovetail-assembly"), nil
 			}
-			paths = append(paths, filepath.Join(s.assetsDir, "examples", exFile))
+			paths = append(paths, filepath.Join(s.manager.EffectiveAssetsDir(), "examples", exFile))
 		} else {
 			paths = append(paths, args.File)
 		}
@@ -664,6 +686,7 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (map[s
 			Paths:       []string{hostPath},
 			DisplayMode: "fullscreen",
 			Entrypoint:  "file",
+			FastOpen:    true,
 		})
 		if err != nil {
 			return toolError(err.Error()), nil
@@ -795,7 +818,7 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (map[s
 			if !ok {
 				return toolError("unknown example"), nil
 			}
-			targetPath = filepath.Join(s.assetsDir, "examples", exFile)
+			targetPath = filepath.Join(s.manager.EffectiveAssetsDir(), "examples", exFile)
 		} else if args.Path != "" {
 			real, ok := s.manager.IsRecentPathAuthorized(args.SessionID, args.Token, args.PresentationID, args.Path)
 			if !ok {

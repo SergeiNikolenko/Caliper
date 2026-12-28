@@ -39,6 +39,7 @@ func main() {
 	}
 
 	srv := mcp.NewServer(assetsDir, defaultRecentPath(), nil)
+	defer srv.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 

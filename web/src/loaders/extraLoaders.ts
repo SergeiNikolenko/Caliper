@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
-import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { attachNamedPart, isZipBytes, normalizeRelativePath, unzipBounded } from './archiveUtils';
+import { loadExoticLoaders } from './exoticLoaderBridge';
 import type { StepAssetLoader } from './stepLoader';
 
 const MAX_OFF_TRIANGLES = 2_000_000;
@@ -384,10 +384,12 @@ export function parseX3DToGroup(bytes: Uint8Array, unitScale: number): { root: T
   return { root, partObjects };
 }
 
-export function parseKMZToGroup(
+export async function parseKMZToGroup(
   bytes: Uint8Array,
   blobUrls: string[],
-): { root: THREE.Group; partObjects: Map<string, THREE.Object3D> } {
+  assetLoader?: StepAssetLoader,
+  signal?: AbortSignal,
+): Promise<{ root: THREE.Group; partObjects: Map<string, THREE.Object3D> }> {
   const zip = unzipBounded(bytes, 'KMZ');
   const normalized = new Map<string, Uint8Array>();
   for (const [k, v] of Object.entries(zip)) {
@@ -432,6 +434,7 @@ export function parseKMZToGroup(
     throw new Error('Blocked unauthorized or unresolved external resource.');
   });
   const daeText = new TextDecoder('utf-8', { fatal: false }).decode(normalized.get(daePath)!);
+  const { ColladaLoader } = await loadExoticLoaders(assetLoader, signal);
   const parsed = new ColladaLoader(manager).parse(daeText, '');
   return collectSceneMeshParts(parsed.scene, 'kmz', 'Mesh');
 }

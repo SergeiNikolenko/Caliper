@@ -5,7 +5,7 @@ description: Open and inspect local 3D, Blender, USD, CAD, 3D-printing, scan, vo
 
 # Caliper 3D Viewer
 
-Use `caliper.open_viewer` to display local 3D models, sliced 3D print plates, or Bazis-Mebelshchik furniture assemblies in the Codex side pane.
+In Codex Desktop, prefer opening local 3D files in native Codex system tabs via `open_in_codex` (`target: { type: "file", path }`) — one file per system tab, using Caliper's file viewer entrypoint without duplicate tab bars. Use `caliper.open_viewer` when you need programmatic inspection (`caliper.observe_viewer`), viewer control or `capture_scene` (`caliper.control_viewer`), bundled examples, or two-model visual comparison.
 
 ## Supported Formats
 

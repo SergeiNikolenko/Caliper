@@ -35,7 +35,7 @@ export function SelectionBar({
           <Tooltip.Trigger asChild>
             <button type="button" className="caliper-selection-annotate" onClick={onAnnotatePart}>
               <AnnotateIcon size={14} />
-              <span>Annotate</span>
+              <span>Comment</span>
             </button>
           </Tooltip.Trigger>
           <Tooltip.Portal>

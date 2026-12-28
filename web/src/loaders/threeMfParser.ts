@@ -199,7 +199,31 @@ interface XmlTagEvent {
   text: string;
 }
 
-function walkXml(xml: string, onEvent: (ev: XmlTagEvent) => void): void {
+function skipXmlSpecial(xml: string, lt: number, len: number): number {
+  if (xml.startsWith('<!--', lt)) {
+    const end = xml.indexOf('-->', lt + 4);
+    return end < 0 ? len : end + 3;
+  }
+  if (xml.startsWith('<?', lt)) {
+    const end = xml.indexOf('?>', lt + 2);
+    return end < 0 ? len : end + 2;
+  }
+  const gt = xml.indexOf('>', lt + 2);
+  return gt < 0 ? len : gt + 1;
+}
+
+function localNameOffset(text: string, start: number, end: number): number {
+  for (let k = end - 1; k >= start; k--) {
+    if (text.charCodeAt(k) === 58) return k + 1;
+  }
+  return start;
+}
+
+function walkXml(
+  xml: string,
+  onEvent: (ev: XmlTagEvent) => void,
+  fastBlocks?: Record<string, (inner: string) => void>,
+): void {
   const len = xml.length;
   let i = 0;
   let pendingText = '';
@@ -213,16 +237,6 @@ function walkXml(xml: string, onEvent: (ev: XmlTagEvent) => void): void {
     if (lt > i) {
       pendingText += xml.slice(i, lt);
     }
-    if (xml.startsWith('<!--', lt)) {
-      const end = xml.indexOf('-->', lt + 4);
-      i = end < 0 ? len : end + 3;
-      continue;
-    }
-    if (xml.startsWith('<?', lt)) {
-      const end = xml.indexOf('?>', lt + 2);
-      i = end < 0 ? len : end + 2;
-      continue;
-    }
     if (xml.startsWith('<![CDATA[', lt)) {
       const end = xml.indexOf(']]>', lt + 9);
       if (end < 0) break;
@@ -230,9 +244,9 @@ function walkXml(xml: string, onEvent: (ev: XmlTagEvent) => void): void {
       i = end + 3;
       continue;
     }
-    if (xml.startsWith('<!', lt)) {
-      const end = xml.indexOf('>', lt + 2);
-      i = end < 0 ? len : end + 1;
+    const nextCh = xml.charCodeAt(lt + 1);
+    if (nextCh === 33 || nextCh === 63) {
+      i = skipXmlSpecial(xml, lt, len);
       continue;
     }
 
@@ -274,6 +288,23 @@ function walkXml(xml: string, onEvent: (ev: XmlTagEvent) => void): void {
     const rawName = sp < 0 ? body : body.slice(0, sp);
     const attrStr = sp < 0 ? '' : body.slice(sp + 1);
     const tagName = localName(rawName);
+    if (!selfClosing && fastBlocks && Object.prototype.hasOwnProperty.call(fastBlocks, tagName)) {
+      const closeNeedle = `</${rawName}`;
+      let closeStart = xml.indexOf(closeNeedle, i);
+      if (closeStart < 0) {
+        const lowerXml = xml.toLowerCase();
+        closeStart = lowerXml.indexOf(`</${rawName.toLowerCase()}`, i);
+      }
+      if (closeStart >= 0) {
+        const closeGt = xml.indexOf('>', closeStart + closeNeedle.length);
+        if (closeGt >= 0) {
+          pendingText = '';
+          fastBlocks[tagName](xml.slice(i, closeStart));
+          i = closeGt + 1;
+          continue;
+        }
+      }
+    }
     const attrs = attrStr ? parseAttrs(attrStr) : {};
     pendingText = '';
     onEvent({ type: 'open', name: tagName, attrs, selfClosing, text: '' });
@@ -281,6 +312,124 @@ function walkXml(xml: string, onEvent: (ev: XmlTagEvent) => void): void {
       onEvent({ type: 'close', name: tagName, attrs, selfClosing: true, text: '' });
     }
   }
+}
+
+function scanFastTags(
+  block: string,
+  targetTag: string,
+  onStart: () => void,
+  onAttr: (kStart: number, kEnd: number, vStart: number, vEnd: number) => void,
+  onEnd: () => void,
+): void {
+  const len = block.length;
+  const tagLen = targetTag.length;
+  let i = 0;
+  while (i < len) {
+    const lt = block.indexOf('<', i);
+    if (lt < 0) break;
+    const c1 = block.charCodeAt(lt + 1);
+    if (c1 === 33 || c1 === 63 || c1 === 47) {
+      i = skipXmlSpecial(block, lt, len);
+      continue;
+    }
+    const gt = block.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    let p = lt + 1;
+    while (p < gt && block.charCodeAt(p) <= 32) p++;
+    const nameStart = p;
+    while (p < gt && block.charCodeAt(p) > 32 && block.charCodeAt(p) !== 47) p++;
+    const localStart = localNameOffset(block, nameStart, p);
+    if (p - localStart === tagLen && block.slice(localStart, p).toLowerCase() === targetTag) {
+      onStart();
+      while (p < gt) {
+        while (p < gt && (block.charCodeAt(p) <= 32 || block.charCodeAt(p) === 47)) p++;
+        if (p >= gt) break;
+        const aStart = p;
+        while (p < gt && block.charCodeAt(p) !== 61 && block.charCodeAt(p) > 32) p++;
+        const aEnd = p;
+        while (p < gt && block.charCodeAt(p) <= 32) p++;
+        if (p >= gt || block.charCodeAt(p) !== 61) continue;
+        p++;
+        while (p < gt && block.charCodeAt(p) <= 32) p++;
+        const q = block.charCodeAt(p);
+        if (q !== 34 && q !== 39) continue;
+        const vStart = ++p;
+        while (p < gt && block.charCodeAt(p) !== q) p++;
+        const vEnd = p;
+        if (p < gt) p++;
+        onAttr(localNameOffset(block, aStart, aEnd), aEnd, vStart, vEnd);
+      }
+      onEnd();
+    }
+    i = gt + 1;
+  }
+}
+
+function pushTriple<T extends Float64Array | Int32Array>(
+  buf: T,
+  count: number,
+  a: number,
+  b: number,
+  c: number,
+  Ctor: new (length: number) => T,
+): T {
+  let out = buf;
+  if (count + 3 > out.length) {
+    const next = new Ctor(Math.max(out.length * 2, count + 3));
+    next.set(out.subarray(0, count));
+    out = next;
+  }
+  out[count] = a;
+  out[count + 1] = b;
+  out[count + 2] = c;
+  return out;
+}
+
+function parseFastVerticesBlock(block: string): Float64Array {
+  let out = new Float64Array(Math.max(192, Math.floor(block.length / 10)));
+  let count = 0;
+  let x = 0, y = 0, z = 0;
+  scanFastTags(
+    block,
+    'vertex',
+    () => { x = 0; y = 0; z = 0; },
+    (kStart, kEnd, vStart, vEnd) => {
+      if (kEnd - kStart !== 1) return;
+      const kc = block.charCodeAt(kStart) | 32;
+      if (kc === 120) x = parseFloat(block.slice(vStart, vEnd));
+      else if (kc === 121) y = parseFloat(block.slice(vStart, vEnd));
+      else if (kc === 122) z = parseFloat(block.slice(vStart, vEnd));
+    },
+    () => {
+      assertFiniteXYZ(x, y, z, '3MF mesh');
+      out = pushTriple(out, count, x, y, z, Float64Array);
+      count += 3;
+    },
+  );
+  return out.subarray(0, count);
+}
+
+function parseFastTrianglesBlock(block: string): Int32Array {
+  let out = new Int32Array(Math.max(192, Math.floor(block.length / 8)));
+  let count = 0;
+  let v1 = -1, v2 = -1, v3 = -1;
+  scanFastTags(
+    block,
+    'triangle',
+    () => { v1 = -1; v2 = -1; v3 = -1; },
+    (kStart, kEnd, vStart, vEnd) => {
+      if (kEnd - kStart !== 2 || (block.charCodeAt(kStart) | 32) !== 118) return;
+      const d = block.charCodeAt(kStart + 1);
+      if (d === 49) v1 = parseInt(block.slice(vStart, vEnd), 10);
+      else if (d === 50) v2 = parseInt(block.slice(vStart, vEnd), 10);
+      else if (d === 51) v3 = parseInt(block.slice(vStart, vEnd), 10);
+    },
+    () => {
+      out = pushTriple(out, count, v1, v2, v3, Int32Array);
+      count += 3;
+    },
+  );
+  return out.subarray(0, count);
 }
 
 export function extractNeeded3MFEntries(bytes: Uint8Array, gcodeEntriesOut: string[]): Map<string, Uint8Array> {
@@ -364,6 +513,8 @@ function parseModelXml(xml: string): Raw3MFModel {
   let inMesh = false;
   let verts: number[] = [];
   let tris: number[] = [];
+  let fastVerts: Float64Array | null = null;
+  let fastTris: Int32Array | null = null;
 
   walkXml(xml, (ev) => {
     if (ev.type === 'open') {
@@ -405,6 +556,8 @@ function parseModelXml(xml: string): Raw3MFModel {
             inMesh = true;
             verts = [];
             tris = [];
+            fastVerts = null;
+            fastTris = null;
           }
           break;
         case 'vertex':
@@ -456,19 +609,28 @@ function parseModelXml(xml: string): Raw3MFModel {
         case 'mesh':
           if (curObj && inMesh) {
             curObj.mesh = {
-              vertices: new Float64Array(verts),
-              triangles: new Int32Array(tris),
+              vertices: fastVerts ?? new Float64Array(verts),
+              triangles: fastTris ?? new Int32Array(tris),
             };
           }
           inMesh = false;
           verts = [];
           tris = [];
+          fastVerts = null;
+          fastTris = null;
           break;
         case 'object':
           curObj = null;
           break;
       }
     }
+  }, {
+    vertices: (inner) => {
+      if (inMesh) fastVerts = parseFastVerticesBlock(inner);
+    },
+    triangles: (inner) => {
+      if (inMesh) fastTris = parseFastTrianglesBlock(inner);
+    },
   });
   return model;
 }

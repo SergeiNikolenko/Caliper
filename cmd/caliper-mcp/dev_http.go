@@ -39,10 +39,16 @@ func buildDevHTTPHandler(srv *mcp.Server, expectedHost, ephemeralToken string) h
 			http.NotFound(w, r)
 			return
 		}
-		data, err := os.ReadFile(filepath.Join(srv.AssetsDir(), "workspace.html"))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		var data []byte
+		if cached := srv.WorkspaceHTML(); cached != "" {
+			data = []byte(cached)
+		} else {
+			var err error
+			data, err = os.ReadFile(filepath.Join(srv.AssetsDir(), "workspace.html"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 		w.Header().Set("Content-Security-Policy", qaCSP)
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -36,6 +36,8 @@ interface ChunkReply {
 }
 
 export function decodeBase64(b64: string): Uint8Array {
+  const u8 = Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array };
+  if (typeof u8.fromBase64 === 'function') return u8.fromBase64(b64);
   const binary = atob(b64);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
@@ -134,6 +136,17 @@ export class CaliperBridge {
   private annotationPending = false;
   private lastContextSignature = '';
   private contextQueue: Promise<void> = Promise.resolve();
+  private fileInputSeed: { name?: string; resourceUri?: string } | null = null;
+  private recoveringSession = false;
+  private docIdAlias = new Map<string, string>();
+
+  public static isFatalSessionError(message: string): boolean {
+    const low = message.toLowerCase();
+    return low.includes('session not found')
+      || low.includes('session is closed')
+      || low.includes('stale or missing presentationid')
+      || low.includes('invalid session token');
+  }
 
   public isConnectedSession(): boolean {
     return this.session !== null && !this.closed;
@@ -231,7 +244,7 @@ export class CaliperBridge {
       };
     }
 
-    const app = new App({ name: 'caliper-workspace', version: '0.1.1' }, {}, { autoResize: false });
+    const app = new App({ name: 'caliper-workspace', version: '0.1.2' }, {}, { autoResize: false });
     this.app = app;
 
     app.onhostcontextchanged = (ctx) => this.applyHostContext(ctx);
@@ -253,6 +266,7 @@ export class CaliperBridge {
         const meta = (result._meta || {}) as Record<string, unknown>;
         const fileInput = structured.fileInput as { name?: string; resourceUri?: string } | undefined;
         if (!meta.session && fileInput) {
+          this.fileInputSeed = fileInput;
           try {
             result = (await app.callServerTool({
               name: 'caliper.open_file',
@@ -333,6 +347,7 @@ export class CaliperBridge {
     const meta = (result._meta || {}) as {
       session?: SessionAuth;
       documents?: DocumentDescriptor[];
+      inlineBytes?: Record<string, string>;
     };
     const structured = (result.structuredContent || {}) as {
       documents?: DocumentDescriptor[];
@@ -354,6 +369,17 @@ export class CaliperBridge {
     const docs = Array.isArray(meta.documents)
       ? meta.documents
       : (Array.isArray(structured.documents) ? structured.documents : []);
+    if (meta.inlineBytes && typeof meta.inlineBytes === 'object') {
+      for (const doc of docs) {
+        const b64 = meta.inlineBytes[doc.id];
+        if (typeof b64 === 'string' && b64.length > 0) {
+          const targetBytes = typeof doc.streamByteCount === 'number' && doc.streamByteCount > 0 ? doc.streamByteCount : doc.byteCount;
+          const targetSha = doc.streamSha256 || doc.sha256;
+          const cacheKey = `${doc.id}:${targetSha || targetBytes}`;
+          this.sourceCache.set(cacheKey, Promise.resolve(decodeBase64(b64)));
+        }
+      }
+    }
     return {
       session: this.session,
       documents: docs,
@@ -389,17 +415,60 @@ export class CaliperBridge {
     return (await this.app.callServerTool({ name, arguments: args })) as unknown as Record<string, unknown>;
   }
 
-  private async exchange(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async recoverFileSession(): Promise<boolean> {
+    if (!this.app || !this.fileInputSeed || this.recoveringSession || this.closed) return false;
+    this.recoveringSession = true;
+    try {
+      const res = (await this.app.callServerTool({
+        name: 'caliper.open_file',
+        arguments: { file: this.fileInputSeed },
+      })) as unknown as Record<string, unknown>;
+      if (res.isError) return false;
+      const meta = (res._meta || {}) as {
+        session?: SessionAuth;
+        documents?: DocumentDescriptor[];
+        inlineBytes?: Record<string, string>;
+      };
+      if (!meta.session?.sessionId || !meta.session.token || !meta.session.presentationId) return false;
+      this.session = meta.session;
+      this.knownDocsVersion = typeof meta.session.docsVersion === 'number' ? meta.session.docsVersion : null;
+      const nextDoc = Array.isArray(meta.documents) ? meta.documents[0] : undefined;
+      if (nextDoc) {
+        this.docIdAlias.set('*', nextDoc.id);
+        const b64 = meta.inlineBytes?.[nextDoc.id];
+        if (typeof b64 === 'string' && b64.length > 0) {
+          const targetBytes = typeof nextDoc.streamByteCount === 'number' && nextDoc.streamByteCount > 0 ? nextDoc.streamByteCount : nextDoc.byteCount;
+          const targetSha = nextDoc.streamSha256 || nextDoc.sha256;
+          this.sourceCache.set(`${nextDoc.id}:${targetSha || targetBytes}`, Promise.resolve(decodeBase64(b64)));
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.recoveringSession = false;
+    }
+  }
+
+  private async exchange(payload: Record<string, unknown>, allowRecover = true): Promise<Record<string, unknown>> {
     if (!this.session) throw new Error('No active Caliper session.');
+    let effectivePayload = payload;
+    const mappedDoc = this.docIdAlias.get('*');
+    if (mappedDoc && typeof payload.documentId === 'string') {
+      effectivePayload = { ...payload, documentId: mappedDoc };
+    }
     const res = await this.callTool('caliper.viewer_exchange', {
       sessionId: this.session.sessionId,
       token: this.session.token,
       presentationId: this.session.presentationId,
-      ...payload,
+      ...effectivePayload,
     });
     if (res.isError) {
       const content = Array.isArray(res.content) ? res.content : [];
       const msg = (content[0] as { text?: string } | undefined)?.text || 'Exchange request failed.';
+      if (allowRecover && CaliperBridge.isFatalSessionError(msg) && await this.recoverFileSession()) {
+        return this.exchange(payload, false);
+      }
       throw new Error(msg);
     }
     const meta = (res._meta || {}) as { payload?: Record<string, unknown> };
@@ -504,7 +573,7 @@ export class CaliperBridge {
     if (byteCount < 0 || byteCount > MAX_SOURCE_BYTES) {
       throw new Error('Invalid or oversized document length.');
     }
-    const chunkBytes = 192 * 1024;
+    const chunkBytes = 512 * 1024;
     const totalChunks = Math.max(1, Math.ceil(byteCount / chunkBytes));
     const out = new Uint8Array(byteCount);
     let nextIdx = 0;
@@ -530,7 +599,7 @@ export class CaliperBridge {
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
     if (signal?.aborted) throw new DOMException('Model load aborted.', 'AbortError');
-    const chunkBytes = 256 * 1024;
+    const chunkBytes = 512 * 1024;
     const first = (await fetchChunk(0, chunkBytes)) as unknown as ChunkReply;
     if (signal?.aborted) throw new DOMException('Model load aborted.', 'AbortError');
     const firstBytes = decodeBase64(first.dataBase64);

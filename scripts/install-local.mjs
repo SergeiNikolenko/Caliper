@@ -27,6 +27,7 @@ async function main() {
     'assets/wasm/draco/draco_decoder.wasm',
     'assets/wasm/rhino3dm/rhino3dm.js',
     'assets/wasm/rhino3dm/rhino3dm.wasm',
+    'assets/wasm/exotic-loaders.js',
     'assets/examples/calibration-cube.stl',
     'assets/examples/dovetail-assembly.3mf',
     'THIRD_PARTY_NOTICES.md',

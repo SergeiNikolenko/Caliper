@@ -35,13 +35,11 @@ export const ANNOTATE_SHORTCUT = isMacPlatform ? '⌘.' : 'Ctrl+.';
 
 interface AnnotateToggleProps {
   active: boolean;
-  compact?: boolean;
-  disabled?: boolean;
   floating?: boolean;
   onToggle: () => void;
 }
 
-export function AnnotateToggle({ active, compact = false, disabled = false, floating = false, onToggle }: AnnotateToggleProps) {
+export function AnnotateToggle({ active, floating = false, onToggle }: AnnotateToggleProps) {
   return (
     <Tooltip.Provider delayDuration={250}>
       <Tooltip.Root>
@@ -50,10 +48,8 @@ export function AnnotateToggle({ active, compact = false, disabled = false, floa
             type="button"
             className={'caliper-annotate-toggle' + (floating ? ' caliper-annotate-toggle-floating' : '')}
             data-active={active ? 'true' : undefined}
-            data-compact={compact ? 'true' : undefined}
             aria-pressed={active}
             aria-label="Annotate"
-            disabled={disabled}
             onMouseDown={(ev) => ev.preventDefault()}
             onClick={onToggle}
           >

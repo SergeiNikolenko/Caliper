@@ -7,7 +7,7 @@ import { CodexCapsule } from './components/CodexCapsule';
 import { EmptyState } from './components/EmptyState';
 import { RightRail } from './components/RightRail';
 import { SelectionBar } from './components/SelectionBar';
-import { TabStrip } from './components/TabStrip';
+import { DocumentSwitcher } from './components/TabStrip';
 import { ViewCube } from './components/ViewCube';
 import { formatManifoldText } from './engine/geometryMath';
 import { PlateToolpathController, type ToolpathHostContext } from './engine/plateToolpathController';
@@ -148,6 +148,7 @@ export function App() {
   const [displayMode, setDisplayMode] = useState<'inline' | 'fullscreen'>('fullscreen');
   const [canToggleDisplayMode, setCanToggleDisplayMode] = useState(false);
   const [hasServerSession, setHasServerSession] = useState(false);
+  const [entrypoint, setEntrypoint] = useState<string | undefined>(undefined);
 
   const [tabs, setTabs] = useState<DocumentDescriptor[]>([]);
   const [closedTabs, setClosedTabs] = useState<DocumentDescriptor[]>([]);
@@ -370,6 +371,7 @@ export function App() {
       setDisplayMode(boot.displayMode);
       setCanToggleDisplayMode(boot.canToggleDisplayMode);
       setHasServerSession(Boolean(boot.session));
+      setEntrypoint(boot.entrypoint);
       if (boot.error) {
         setLoadError(sanitizePublicError(boot.error));
         setErrorDismissed(false);
@@ -1333,20 +1335,42 @@ export function App() {
   liveStateRef.current = buildLiveState;
   const execActionRef = useRef(executeHostAction);
   execActionRef.current = executeHostAction;
+  const triggerHeartbeatRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (!hasServerSession) return;
     let stopped = false;
     let inFlight = false;
+    let timerId = 0;
+    const idleIntervalMs = entrypoint === 'file' ? 3000 : 1200;
+    const clearTimer = () => {
+      if (timerId) {
+        window.clearTimeout(timerId);
+        timerId = 0;
+      }
+    };
+    const scheduleNext = (delayMs: number) => {
+      clearTimer();
+      if (stopped || document.hidden) return;
+      timerId = window.setTimeout(() => {
+        timerId = 0;
+        void tick();
+      }, delayMs);
+    };
     const tick = async () => {
-      if (stopped || inFlight) return;
+      if (stopped || inFlight || document.hidden) return;
+      clearTimer();
       inFlight = true;
+      let hadActions = false;
       try {
         const seqBefore = tabMutationSeqRef.current;
         const syncActiveBefore = inFlightTabSyncsRef.current > 0;
         const syncEpochBefore = tabSyncEpochRef.current;
         const reply = await bridge.sendState(liveStateRef.current());
-        if (stopped || reply.closed) return;
+        if (stopped || reply.closed) {
+          stopped = true;
+          return;
+        }
         if (
           reply.documents !== undefined &&
           !syncActiveBefore &&
@@ -1359,6 +1383,7 @@ export function App() {
           bridge.acknowledgeDocsVersion(reply.docsVersion);
         }
         if (reply.actions?.length) {
+          hadActions = true;
           for (const act of reply.actions) {
             if (ackedActionsRef.current.has(act.actionId)) continue;
             let outcome = pendingAcksRef.current.get(act.actionId);
@@ -1380,18 +1405,43 @@ export function App() {
             }
           }
         }
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (CaliperBridge.isFatalSessionError(msg)) {
+          stopped = true;
+          return;
+        }
       } finally {
         inFlight = false;
+        if (!stopped && !document.hidden) {
+          scheduleNext(hadActions ? 80 : idleIntervalMs);
+        }
       }
     };
+    triggerHeartbeatRef.current = () => {
+      if (!stopped && !document.hidden && !inFlight) {
+        void tick();
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) clearTimer();
+      else if (!stopped) void tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     void tick();
-    const id = window.setInterval(() => { void tick(); }, 400);
     return () => {
       stopped = true;
-      window.clearInterval(id);
+      clearTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+      triggerHeartbeatRef.current = () => {};
     };
-  }, [hasServerSession, bridge, reconcileServerTabs]);
+  }, [hasServerSession, entrypoint, bridge, reconcileServerTabs]);
+
+  useEffect(() => {
+    if (hasServerSession && (mountedScene || loadError)) {
+      triggerHeartbeatRef.current();
+    }
+  }, [hasServerSession, mountedScene, loadError]);
 
   useEffect(() => {
     if (!activeDoc || !loaded || !selectedPartId) {
@@ -1703,29 +1753,6 @@ export function App() {
         }}
       />
 
-      {isFullscreen && tabs.length > 0 ? (
-        <TabStrip
-          tabs={tabs}
-          closedTabs={closedTabs}
-          activeTabId={activeTabId}
-          openWithApps={openWithApps}
-          openWithSupported={openWithSupported}
-          annotating={annotating}
-          canAnnotate={Boolean(loaded)}
-          onToggleAnnotate={toggleAnnotating}
-          onActivate={setActiveTabId}
-          onClose={closeTab}
-          onCloseOthers={closeOtherTabs}
-          onCloseAll={closeAllTabs}
-          onReorder={reorderTab}
-          onReopenClosed={reopenClosed}
-          onReload={(id) => { void handleReloadDoc(id); }}
-          onPickLocalFile={() => fileInputRef.current?.click()}
-          onRequestOpenWithList={loadOpenWithApps}
-          onFileAction={handleFileAction}
-        />
-      ) : null}
-
       <div className="caliper-workspace-row">
         {isFullscreen && activePanel === 'assembly' && loaded ? (
           <AssemblyDrawer
@@ -1805,22 +1832,41 @@ export function App() {
             />
           ) : null}
 
-          {!isFullscreen && loaded ? (
-            <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 34 }}>
-              <AnnotateToggle active={annotating} floating onToggle={toggleAnnotating} />
+          {(tabs.length > 1 || loaded) ? (
+            <div className="caliper-top-left-bar">
+              {isFullscreen && tabs.length > 1 ? (
+                <DocumentSwitcher
+                  tabs={tabs}
+                  closedTabs={closedTabs}
+                  activeTabId={activeTabId}
+                  openWithApps={openWithApps}
+                  openWithSupported={openWithSupported}
+                  onActivate={setActiveTabId}
+                  onClose={closeTab}
+                  onCloseOthers={closeOtherTabs}
+                  onCloseAll={closeAllTabs}
+                  onReopenClosed={reopenClosed}
+                  onReload={(id) => { void handleReloadDoc(id); }}
+                  onPickLocalFile={() => fileInputRef.current?.click()}
+                  onRequestOpenWithList={loadOpenWithApps}
+                  onFileAction={handleFileAction}
+                />
+              ) : null}
+              {loaded ? (
+                <AnnotateToggle active={annotating} floating onToggle={toggleAnnotating} />
+              ) : null}
+              {loaded && selectedPart && !annotating && measureMode === 'off' && viewMode !== 'layers' ? (
+                <SelectionBar
+                  part={selectedPart}
+                  totalParts={loaded.parts.length}
+                  isIsolated={isSelectedPartIsolated}
+                  onAnnotatePart={startAnnotatingSelectedPart}
+                  onFocusPart={() => { engineRef.current?.focusPart(selectedPart.id, true); }}
+                  onToggleIsolate={() => applyIsolatePart(isSelectedPartIsolated ? null : selectedPart.id)}
+                  onClear={() => engineRef.current?.selectPart(null)}
+                />
+              ) : null}
             </div>
-          ) : null}
-
-          {loaded && selectedPart && !annotating && measureMode === 'off' && viewMode !== 'layers' ? (
-            <SelectionBar
-              part={selectedPart}
-              totalParts={loaded.parts.length}
-              isIsolated={isSelectedPartIsolated}
-              onAnnotatePart={startAnnotatingSelectedPart}
-              onFocusPart={() => { engineRef.current?.focusPart(selectedPart.id, true); }}
-              onToggleIsolate={() => applyIsolatePart(isSelectedPartIsolated ? null : selectedPart.id)}
-              onClear={() => engineRef.current?.selectPart(null)}
-            />
           ) : null}
 
           {loaded && activeDoc ? (
