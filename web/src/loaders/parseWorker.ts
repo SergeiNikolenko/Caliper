@@ -39,6 +39,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       const gcode = parseGcodeToolpath(gcBytes, req.filaments);
       const transfer: Transferable[] = [
         gcode.extrudePositions.buffer,
+        gcode.extrusionSizes.buffer,
         gcode.extrudeFeatureColors.buffer,
         gcode.extrudeFilamentColors.buffer,
         gcode.travelPositions.buffer,

@@ -161,6 +161,11 @@ export function App() {
   const [errorDismissed, setErrorDismissed] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [dragHover, setDragHover] = useState(false);
+  const dragTimer = useRef<number | undefined>(undefined);
+  const clearDropHint = useCallback(() => {
+    window.clearTimeout(dragTimer.current);
+    setDragHover(false);
+  }, []);
 
   const [activePanel, setActivePanel] = useState<RailPanel>(null);
   const [shading, setShading] = useState<ShadingMode>('solid');
@@ -1465,6 +1470,7 @@ export function App() {
 
   const toggleAnnotating = useCallback(() => {
     if (!loaded) return;
+    setActivePanel(null);
     setAnnotating((prev) => {
       const next = !prev;
       if (next && measureMode !== 'off') {
@@ -1534,6 +1540,7 @@ export function App() {
       camera: cam,
       viewSignature: sig,
     });
+    setActivePanel(null);
     setAnnotating(true);
   }, [loaded, measureMode, selectedPartId]);
 
@@ -1564,6 +1571,12 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented) return;
+      if (ev.key === 'Escape' && (dragHover || activePanel)) {
+        if (dragHover) clearDropHint();
+        else setActivePanel(null);
+        return;
+      }
       const el = document.activeElement;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
       if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ev.key === '.') {
@@ -1581,8 +1594,6 @@ export function App() {
         if (measureMode !== 'off') {
           setMeasureMode('off');
           engine.setMeasureMode('off');
-        } else if (activePanel !== null) {
-          setActivePanel(null);
         } else if (selectedPartId) {
           engine.selectPart(null);
         }
@@ -1646,7 +1657,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loaded, annotating, measureMode, activePanel, selectedPartId, projection, shading, applyIsolatePart, applyPartVisibility, toggleAnnotating]);
+  }, [loaded, annotating, measureMode, activePanel, selectedPartId, projection, shading, applyIsolatePart, applyPartVisibility, toggleAnnotating, dragHover, clearDropHint]);
 
   const handleExportPNG = useCallback((transparent: boolean) => {
     const engine = engineRef.current;
@@ -1721,20 +1732,45 @@ export function App() {
     return loaded.parts.every((p) => (p.id === selectedPart.id ? p.visible : !p.visible));
   }, [selectedPart, loaded]);
 
+  const showSelection = Boolean(selectedPart && measureMode === 'off' && viewMode === 'model');
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      clearDropHint();
+      if (event.target instanceof Element && !event.target.closest('.caliper-popover, .caliper-rail, [data-radix-popper-content-wrapper]')) {
+        setActivePanel(null);
+      }
+    };
+    window.addEventListener('pointerdown', dismiss, true);
+    window.addEventListener('dragend', clearDropHint);
+    window.addEventListener('drop', clearDropHint);
+    window.addEventListener('blur', clearDropHint);
+    document.addEventListener('visibilitychange', clearDropHint);
+    return () => {
+      window.clearTimeout(dragTimer.current);
+      window.removeEventListener('pointerdown', dismiss, true);
+      window.removeEventListener('dragend', clearDropHint);
+      window.removeEventListener('drop', clearDropHint);
+      window.removeEventListener('blur', clearDropHint);
+      document.removeEventListener('visibilitychange', clearDropHint);
+    };
+  }, [clearDropHint]);
+
   return (
     <div
       className="caliper-shell"
       onDragOver={(ev) => {
         if (ev.dataTransfer.types.includes('Files')) {
           ev.preventDefault();
+          window.clearTimeout(dragTimer.current);
+          dragTimer.current = window.setTimeout(clearDropHint, 800);
           setDragHover(true);
         }
       }}
       onDragLeave={(ev) => {
-        if (ev.currentTarget === ev.target) setDragHover(false);
+        if (!(ev.relatedTarget instanceof Node) || !ev.currentTarget.contains(ev.relatedTarget)) clearDropHint();
       }}
       onDrop={(ev) => {
-        setDragHover(false);
+        clearDropHint();
         if (ev.dataTransfer.files?.length) {
           ev.preventDefault();
           void handleAddLocalFiles(ev.dataTransfer.files);
@@ -1832,40 +1868,24 @@ export function App() {
             />
           ) : null}
 
-          {(tabs.length > 1 || loaded) ? (
+          {isFullscreen && tabs.length > 1 && !annotating ? (
             <div className="caliper-top-left-bar">
-              {isFullscreen && tabs.length > 1 ? (
-                <DocumentSwitcher
-                  tabs={tabs}
-                  closedTabs={closedTabs}
-                  activeTabId={activeTabId}
-                  openWithApps={openWithApps}
-                  openWithSupported={openWithSupported}
-                  onActivate={setActiveTabId}
-                  onClose={closeTab}
-                  onCloseOthers={closeOtherTabs}
-                  onCloseAll={closeAllTabs}
-                  onReopenClosed={reopenClosed}
-                  onReload={(id) => { void handleReloadDoc(id); }}
-                  onPickLocalFile={() => fileInputRef.current?.click()}
-                  onRequestOpenWithList={loadOpenWithApps}
-                  onFileAction={handleFileAction}
-                />
-              ) : null}
-              {loaded ? (
-                <AnnotateToggle active={annotating} floating onToggle={toggleAnnotating} />
-              ) : null}
-              {loaded && selectedPart && !annotating && measureMode === 'off' && viewMode !== 'layers' ? (
-                <SelectionBar
-                  part={selectedPart}
-                  totalParts={loaded.parts.length}
-                  isIsolated={isSelectedPartIsolated}
-                  onAnnotatePart={startAnnotatingSelectedPart}
-                  onFocusPart={() => { engineRef.current?.focusPart(selectedPart.id, true); }}
-                  onToggleIsolate={() => applyIsolatePart(isSelectedPartIsolated ? null : selectedPart.id)}
-                  onClear={() => engineRef.current?.selectPart(null)}
-                />
-              ) : null}
+              <DocumentSwitcher
+                tabs={tabs}
+                closedTabs={closedTabs}
+                activeTabId={activeTabId}
+                openWithApps={openWithApps}
+                openWithSupported={openWithSupported}
+                onActivate={setActiveTabId}
+                onClose={closeTab}
+                onCloseOthers={closeOtherTabs}
+                onCloseAll={closeAllTabs}
+                onReopenClosed={reopenClosed}
+                onReload={(id) => { void handleReloadDoc(id); }}
+                onPickLocalFile={() => fileInputRef.current?.click()}
+                onRequestOpenWithList={loadOpenWithApps}
+                onFileAction={handleFileAction}
+              />
             </div>
           ) : null}
 
@@ -1923,7 +1943,7 @@ export function App() {
             />
           ) : null}
 
-          {loaded ? (
+          {loaded && !annotating ? (
             <div className="caliper-status-bar">
               {isFullscreen ? (
                 <ViewCube
@@ -1931,33 +1951,45 @@ export function App() {
                   onSelectView={(preset) => engineRef.current?.setViewPreset(preset, true)}
                 />
               ) : null}
-              <div className="caliper-dim-pill tabular">
-                <span className="caliper-dim-text">
-                  {loaded.stats.dimensionsMm[0]} × {loaded.stats.dimensionsMm[1]} × {loaded.stats.dimensionsMm[2]} mm
-                </span>
-                {loaded.furniture ? (
-                  <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
-                    {loaded.furniture.panelCount} pcs · {loaded.furniture.totalAreaM2.toFixed(2)} m²
+              {showSelection && selectedPart ? (
+                <SelectionBar
+                  part={selectedPart}
+                  totalParts={loaded.parts.length}
+                  isIsolated={isSelectedPartIsolated}
+                  onAnnotatePart={startAnnotatingSelectedPart}
+                  onFocusPart={() => { engineRef.current?.focusPart(selectedPart.id, true); }}
+                  onToggleIsolate={() => applyIsolatePart(isSelectedPartIsolated ? null : selectedPart.id)}
+                  onClear={() => engineRef.current?.selectPart(null)}
+                />
+              ) : (
+                <div className="caliper-dim-pill tabular">
+                  <span className="caliper-dim-text">
+                    {loaded.stats.dimensionsMm[0]} × {loaded.stats.dimensionsMm[1]} × {loaded.stats.dimensionsMm[2]} mm
                   </span>
-                ) : (loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG) ? (
-                  <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
-                    {(loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG)!.toFixed(1)} g{(loaded.print?.layerCount || loaded.threeMf?.layerCount) ? ` · ${loaded.print?.layerCount || loaded.threeMf?.layerCount} L` : ''}
-                  </span>
-                ) : loaded.stats.volumeCm3 !== null && loaded.stats.volumeCm3 > 0 ? (
-                  <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
-                    {loaded.stats.volumeCm3.toFixed(1)} cm³
-                  </span>
-                ) : null}
-                {measureMode !== 'off' ? (
-                  <span style={{ color: 'var(--focus-ring)', fontWeight: 500 }}>
-                    {measureMode === 'distance' ? `Pick ${2 - pendingPts} pt` : `Pick ${3 - pendingPts} pt`}
-                  </span>
-                ) : null}
-              </div>
+                  {loaded.furniture ? (
+                    <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+                      {loaded.furniture.panelCount} pcs · {loaded.furniture.totalAreaM2.toFixed(2)} m²
+                    </span>
+                  ) : (loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG) ? (
+                    <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+                      {(loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG)!.toFixed(1)} g{(loaded.print?.layerCount || loaded.threeMf?.layerCount) ? ` · ${loaded.print?.layerCount || loaded.threeMf?.layerCount} L` : ''}
+                    </span>
+                  ) : loaded.stats.volumeCm3 !== null && loaded.stats.volumeCm3 > 0 ? (
+                    <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+                      {loaded.stats.volumeCm3.toFixed(1)} cm³
+                    </span>
+                  ) : null}
+                  {measureMode !== 'off' ? (
+                    <span style={{ color: 'var(--focus-ring)', fontWeight: 500 }}>
+                      {measureMode === 'distance' ? `Pick ${2 - pendingPts} pt` : `Pick ${3 - pendingPts} pt`}
+                    </span>
+                  ) : null}
+                </div>
+              )}
             </div>
           ) : null}
 
-          {isFullscreen && activePanel !== 'assembly' && viewMode === 'layers' && activeGcodeData && (activeGcodeData.layers.length > 1 || activeGcodeData.truncated) ? (
+          {isFullscreen && !annotating && !activePanel && viewMode === 'layers' && activeGcodeData && (activeGcodeData.layers.length > 1 || activeGcodeData.truncated) ? (
             <div className="caliper-layer-bar" aria-label="Layer scrubber">
               <button type="button" className="caliper-btn" style={{ height: 24, fontSize: 11, padding: '0 8px' }} onClick={() => setGcodePlaying((p) => !p)}>
                 {gcodePlaying ? 'Pause' : 'Play'}
@@ -1979,7 +2011,7 @@ export function App() {
             </div>
           ) : null}
 
-          {isFullscreen && tabs.length > 0 ? (
+          {isFullscreen && !annotating && tabs.length > 0 ? (
             <RightRail
               activePanel={activePanel}
               onTogglePanel={(p) => setActivePanel((cur) => (cur === p ? null : p))}
@@ -2056,20 +2088,25 @@ export function App() {
             />
           ) : null}
 
-          <CodexCapsule
-            displayMode={displayMode}
-            canToggleDisplayMode={canToggleDisplayMode}
-            canReload={canReload}
-            hasModel={Boolean(loaded)}
-            canShareContext={bridge.canPublishModelContext()}
-            onToggleDisplayMode={() => {
-              const target = displayMode === 'inline' ? 'fullscreen' : 'inline';
-              void bridge.requestDisplayMode(target).then(setDisplayMode).catch(() => {});
-            }}
-            onReload={() => { if (activeDoc) void handleReloadDoc(activeDoc.id); }}
-            onCopySummary={handleCopySummary}
-            onShareSummary={handleShareSummary}
-          />
+          {!annotating ? (
+            <div className="caliper-actions">
+              <CodexCapsule
+                displayMode={displayMode}
+                canToggleDisplayMode={canToggleDisplayMode}
+                canReload={canReload}
+                hasModel={Boolean(loaded)}
+                canShareContext={bridge.canPublishModelContext()}
+                onToggleDisplayMode={() => {
+                  const target = displayMode === 'inline' ? 'fullscreen' : 'inline';
+                  void bridge.requestDisplayMode(target).then(setDisplayMode).catch(() => {});
+                }}
+                onReload={() => { if (activeDoc) void handleReloadDoc(activeDoc.id); }}
+                onCopySummary={handleCopySummary}
+                onShareSummary={handleShareSummary}
+              />
+              {loaded && !showSelection ? <AnnotateToggle active={false} onToggle={toggleAnnotating} /> : null}
+            </div>
+          ) : null}
 
           {loadingMsg ? (
             <div
@@ -2145,15 +2182,15 @@ export function App() {
             </div>
           ) : null}
 
-          {dragHover ? (
+          {dragHover && !annotating ? (
             <div
               style={{
                 position: 'absolute',
                 inset: 8,
                 zIndex: 70,
                 borderRadius: 'var(--radius-popover)',
-                border: '2px dashed var(--focus-ring)',
-                background: 'color-mix(in srgb, var(--focus-ring) 8%, transparent)',
+                border: '1px dashed var(--border-strong)',
+                background: 'color-mix(in srgb, var(--surface-primary) 60%, transparent)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

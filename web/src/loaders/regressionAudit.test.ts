@@ -227,6 +227,7 @@ describe('Regression audit coverage', () => {
 
   it('supersedes delayed plate selection when a newer plate is selected in layers mode', async () => {
     const makeData = (layersCount: number) => ({
+      extrusionSizes: new Float32Array([0.42, 0.2]),
       extrudePositions: new Float32Array([0, 0, 0.2, 10, 0, 0.2]),
       extrudeFeatureColors: new Float32Array([1, 0, 0, 1, 0, 0]),
       extrudeFilamentColors: new Float32Array([1, 0, 0, 1, 0, 0]),

@@ -126,12 +126,19 @@ class FloatGrow {
   buf: Float32Array;
   len = 0;
   constructor(initial = 65536) { this.buf = new Float32Array(initial); }
+  push2(a: number, b: number): void {
+    this.reserve(2);
+    this.buf[this.len++] = a;
+    this.buf[this.len++] = b;
+  }
+  private reserve(size: number): void {
+    if (this.len + size <= this.buf.length) return;
+    const next = new Float32Array(this.buf.length * 2);
+    next.set(this.buf);
+    this.buf = next;
+  }
   push6(a: number, b: number, c: number, d: number, e: number, f: number): void {
-    if (this.len + 6 > this.buf.length) {
-      const next = new Float32Array(this.buf.length * 2);
-      next.set(this.buf);
-      this.buf = next;
-    }
+    this.reserve(6);
     const i = this.len;
     this.buf[i] = a; this.buf[i + 1] = b; this.buf[i + 2] = c;
     this.buf[i + 3] = d; this.buf[i + 4] = e; this.buf[i + 5] = f;
@@ -165,6 +172,8 @@ export function parseGcodeToolpath(bytes: Uint8Array, presetFilaments?: Filament
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
+  let lineWidth = 0, firstLineWidth = 0, pathWidth = 0, pathHeight = 0;
+  const extrusionSizes = new FloatGrow(65536);
   const extrudePos = new FloatGrow(131072);
   const extrudeFeatCol = new FloatGrow(131072);
   const extrudeFilCol = new FloatGrow(131072);
@@ -210,6 +219,11 @@ export function parseGcodeToolpath(bytes: Uint8Array, presetFilaments?: Filament
       ensureLayer(z1);
       if (layers[curLayerIdx].zMm === 0 && z1 > 0) layers[curLayerIdx].zMm = z1;
     }
+    const first = curLayerIdx === 0;
+    const width = pathWidth || (first && firstLineWidth) || lineWidth || meta.nozzleDiameterMm || 0.4;
+    const dz = z1 - (layers[curLayerIdx - 1]?.zMm ?? 0);
+    const height = pathHeight || (first && meta.firstLayerHeightMm) || (dz > 0.005 && dz <= 1.5 ? dz : meta.layerHeightMm) || 0.2;
+    extrusionSizes.push2(width > 0 && width <= 10 ? width : 0.4, height > 0 && height <= 5 ? height : 0.2);
     extrudePos.push6(x0, y0, z0, x1, y1, z1);
     const fc = hexToRgb01(curFeature.color);
     extrudeFeatCol.push6(fc[0], fc[1], fc[2], fc[0], fc[1], fc[2]);
@@ -267,6 +281,16 @@ export function parseGcodeToolpath(bytes: Uint8Array, presetFilaments?: Filament
     if (line.startsWith(';')) {
       const c = line.slice(1).trim();
       const low = c.toLowerCase();
+      if (c.startsWith('LINE_WIDTH:') || c.startsWith('WIDTH:')) {
+        const value = Number(c.slice(c.indexOf(':') + 1));
+        pathWidth = value > 0 && value <= 10 ? value : 0;
+        continue;
+      }
+      if (c.startsWith('LAYER_HEIGHT:') || c.startsWith('HEIGHT:')) {
+        const value = Number(c.slice(c.indexOf(':') + 1));
+        pathHeight = value > 0 && value <= 5 ? value : 0;
+        continue;
+      }
       if (c.startsWith('FEATURE:')) { curFeature = classifyFeature(c.slice(8)); continue; }
       if (c.startsWith('TYPE:')) { curFeature = classifyFeature(c.slice(5)); continue; }
       if (c.startsWith('CHANGE_LAYER') || c.startsWith('LAYER_CHANGE') || /^LAYER:\s*\d+/i.test(c)) {
@@ -302,6 +326,8 @@ export function parseGcodeToolpath(bytes: Uint8Array, presetFilaments?: Filament
         case 'printer_model': case 'printer_settings_id': if (!meta.printerModel && val) meta.printerModel = val.replace(/^"|"$/g, ''); break;
         case 'curr_bed_type': case 'bed_type': if (val) meta.bedType = normalizeBedTypeName(val); break;
         case 'nozzle_diameter': { const ns = parseNums(val); if (ns[0] > 0) meta.nozzleDiameterMm = ns[0]; break; }
+        case 'line_width': case 'extrusion_width': lineWidth = Number(val) || 0; break;
+        case 'initial_layer_line_width': case 'first_layer_extrusion_width': firstLineWidth = Number(val) || 0; break;
         case 'layer_height': { const ns = parseNums(val); if (ns[0] > 0) meta.layerHeightMm = ns[0]; break; }
         case 'initial_layer_print_height': case 'first_layer_height': { const ns = parseNums(val); if (ns[0] > 0) meta.firstLayerHeightMm = ns[0]; break; }
         case 'sparse_infill_density': case 'fill_density': if (val) meta.infillDensity = val; break;
@@ -473,6 +499,7 @@ export function parseGcodeToolpath(bytes: Uint8Array, presetFilaments?: Filament
 
   return {
     extrudePositions: extrudePos.finish(),
+    extrusionSizes: extrusionSizes.finish(),
     extrudeFeatureColors: extrudeFeatCol.finish(),
     extrudeFilamentColors: extrudeFilCol.finish(),
     travelPositions: travelPos.finish(),

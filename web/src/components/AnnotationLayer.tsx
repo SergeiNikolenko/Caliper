@@ -35,18 +35,17 @@ export const ANNOTATE_SHORTCUT = isMacPlatform ? '⌘.' : 'Ctrl+.';
 
 interface AnnotateToggleProps {
   active: boolean;
-  floating?: boolean;
   onToggle: () => void;
 }
 
-export function AnnotateToggle({ active, floating = false, onToggle }: AnnotateToggleProps) {
+export function AnnotateToggle({ active, onToggle }: AnnotateToggleProps) {
   return (
     <Tooltip.Provider delayDuration={250}>
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
           <button
             type="button"
-            className={'caliper-annotate-toggle' + (floating ? ' caliper-annotate-toggle-floating' : '')}
+            className="caliper-annotate-toggle"
             data-active={active ? 'true' : undefined}
             aria-pressed={active}
             aria-label="Annotate"
@@ -58,7 +57,7 @@ export function AnnotateToggle({ active, floating = false, onToggle }: AnnotateT
           </button>
         </Tooltip.Trigger>
         <Tooltip.Portal>
-          <Tooltip.Content className="caliper-tooltip" side="bottom" align="end" sideOffset={6}>
+          <Tooltip.Content className="caliper-tooltip" side="top" align="end" sideOffset={6}>
             <span>
               {active
                 ? 'Click an object to annotate, or drag to select a region. Scroll to zoom or hold Space to orbit.'

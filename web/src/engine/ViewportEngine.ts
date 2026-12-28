@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ExtrusionMesh } from './ExtrusionMesh';
 import {
   angleBetween3Points,
   buildOverhangGeometry,
@@ -247,7 +248,7 @@ export class ViewportEngine {
   private openEdgeLines: THREE.LineSegments | null = null;
   private viewMode: ViewMode = 'model';
   private gcodeData: GcodeToolpathData | null = null;
-  private gcodeExtrudeMesh: THREE.LineSegments | null = null;
+  private gcodeExtrudeMesh: ExtrusionMesh | null = null;
   private gcodeTravelMesh: THREE.LineSegments | null = null;
   private gcodeMaxLayer = 1;
   private gcodeSingleLayerOnly = false;
@@ -1046,12 +1047,7 @@ export class ViewportEngine {
       this.applyGcodeDisplay();
       return;
     }
-    const extGeo = new THREE.BufferGeometry();
-    extGeo.setAttribute('position', new THREE.BufferAttribute(data.extrudePositions, 3));
-    const colBuf = this.gcodeColorMode === 'filament' ? data.extrudeFilamentColors : data.extrudeFeatureColors;
-    extGeo.setAttribute('color', new THREE.BufferAttribute(colBuf, 3));
-    const extMat = new THREE.LineBasicMaterial({ vertexColors: true, clippingPlanes: this.clipPlanes });
-    this.gcodeExtrudeMesh = new THREE.LineSegments(extGeo, extMat);
+    this.gcodeExtrudeMesh = new ExtrusionMesh(data, this.gcodeColorMode, this.clipPlanes);
     this.gcodeExtrudeMesh.position.copy(this.modelCenterOffset);
     this.gcodeGroup.add(this.gcodeExtrudeMesh);
 
@@ -1096,10 +1092,7 @@ export class ViewportEngine {
     if (typeof opts.showTravel === 'boolean') this.gcodeShowTravel = opts.showTravel;
     if (opts.colorMode && opts.colorMode !== this.gcodeColorMode) {
       this.gcodeColorMode = opts.colorMode;
-      if (this.gcodeExtrudeMesh && this.gcodeData) {
-        const colBuf = this.gcodeColorMode === 'filament' ? this.gcodeData.extrudeFilamentColors : this.gcodeData.extrudeFeatureColors;
-        this.gcodeExtrudeMesh.geometry.setAttribute('color', new THREE.BufferAttribute(colBuf, 3));
-      }
+      if (this.gcodeExtrudeMesh) this.gcodeExtrudeMesh.material.uniforms.filament.value = opts.colorMode === 'filament';
     }
     this.applyGcodeDisplay();
     return {
@@ -1111,6 +1104,8 @@ export class ViewportEngine {
   private applyGcodeDisplay(): void {
     const showingLayers = this.viewMode === 'layers' && this.gcodeData !== null && this.gcodeExtrudeMesh !== null;
     this.gcodeGroup.visible = showingLayers;
+    this.selectionHighlightGroup.visible = !showingLayers;
+    this.hoverHighlightGroup.visible = !showingLayers;
     this.modelPivot.visible = !showingLayers;
     this.edgeLinesGroup.visible = !showingLayers;
     this.overhangGroup.visible = !showingLayers;
@@ -1126,13 +1121,13 @@ export class ViewportEngine {
     this.gcodeMaxLayer = idx + 1;
     const cur = layers[idx];
     if (this.gcodeSingleLayerOnly) {
-      this.gcodeExtrudeMesh.geometry.setDrawRange(cur.extrudeVertexStart, cur.extrudeVertexCount);
+      this.gcodeExtrudeMesh.setVertexRange(cur.extrudeVertexStart, cur.extrudeVertexCount);
       if (this.gcodeTravelMesh) {
         this.gcodeTravelMesh.visible = this.gcodeShowTravel;
         this.gcodeTravelMesh.geometry.setDrawRange(cur.travelVertexStart, cur.travelVertexCount);
       }
     } else {
-      this.gcodeExtrudeMesh.geometry.setDrawRange(0, cur.extrudeVertexStart + cur.extrudeVertexCount);
+      this.gcodeExtrudeMesh.setVertexRange(0, cur.extrudeVertexStart + cur.extrudeVertexCount);
       if (this.gcodeTravelMesh) {
         this.gcodeTravelMesh.visible = this.gcodeShowTravel;
         this.gcodeTravelMesh.geometry.setDrawRange(0, cur.travelVertexStart + cur.travelVertexCount);

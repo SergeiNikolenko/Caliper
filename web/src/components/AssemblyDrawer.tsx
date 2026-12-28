@@ -123,17 +123,17 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
   const title = loaded.furniture ? 'Furniture & BOM' : (printSpecs ? 'Print & Assembly' : 'Assembly');
 
   return (
-    <aside className="caliper-drawer-docked" aria-label={title}>
+    <aside className="caliper-popover caliper-assembly" aria-label={title}>
       <div className="caliper-row" style={{ marginBottom: 8 }}>
         <span className="caliper-section-title" style={{ margin: 0 }}>{title}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {loaded.parts.some((p) => !p.visible) ? (
+          {props.viewMode === 'model' && loaded.parts.some((p) => !p.visible) ? (
             <button type="button" className="caliper-btn" style={{ height: 22, fontSize: 11, padding: '0 7px' }} onClick={() => props.onIsolatePart(null)}>
               Show all
             </button>
           ) : null}
-          <button type="button" className="caliper-icon-btn" style={{ width: 22, height: 22 }} aria-label="Close assembly panel" onClick={props.onClose}>
-            <CloseIcon size={12} />
+          <button type="button" className="caliper-icon-btn" aria-label="Close assembly panel" onClick={props.onClose}>
+            <CloseIcon size={16} />
           </button>
         </div>
       </div>
@@ -141,16 +141,16 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
       {canViewLayers && !isGcodeOnly ? (
         <div className="caliper-seg" style={{ marginBottom: 10 }}>
           <button type="button" className="caliper-seg-btn" data-active={props.viewMode === 'model' ? 'true' : 'false'} onClick={() => props.onViewModeChange('model')}>
-            3D Model
+            Model
           </button>
           <button type="button" className="caliper-seg-btn" data-active={props.viewMode === 'layers' ? 'true' : 'false'} onClick={() => props.onViewModeChange('layers')}>
-            {props.gcodeLoading ? 'Loading…' : 'Layers (G-code)'}
+            {props.gcodeLoading ? 'Loading…' : 'Layers'}
           </button>
         </div>
       ) : null}
 
       {props.viewMode === 'layers' && gcodeData && totalLayers > 0 ? (
-        <div className="caliper-card" style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div className="caliper-row" style={{ minHeight: 20 }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Layer</span>
             <span className="tabular" style={{ fontSize: 12, fontWeight: 'var(--caliper-weight-medium)' }}>
@@ -204,8 +204,9 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
             <input type="checkbox" checked={props.gcodeShowTravel} onChange={(ev) => props.onGcodeShowTravelChange(ev.target.checked)} />
           </label>
           {props.gcodeColorMode === 'feature' && gcodeData.print.features && gcodeData.print.features.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
-              {gcodeData.print.features.slice(0, 8).map((feat) => (
+            <details className="caliper-disclosure">
+              <summary>Line colors</summary>
+              {gcodeData.print.features.map((feat) => (
                 <div key={feat.name} className="caliper-kv" style={{ minHeight: 18 }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <span style={{ width: 8, height: 8, borderRadius: 2, background: feat.color, flexShrink: 0 }} />
@@ -214,7 +215,7 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
                   <span className="tabular" style={{ color: 'var(--text-secondary)', fontSize: 11 }}>{(feat.extrusionMm / 1000).toFixed(2)} m</span>
                 </div>
               ))}
-            </div>
+            </details>
           ) : null}
         </div>
       ) : null}
@@ -308,12 +309,10 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
         </div>
       ) : null}
 
-      {loaded.threeMf?.plates && loaded.threeMf.plates.length > 0 ? (
+      {loaded.threeMf?.plates && loaded.threeMf.plates.length > 1 ? (
         <div style={{ marginBottom: 10 }}>
           <div className="caliper-seg">
-            {loaded.threeMf.plates.length > 1 ? (
-              <button type="button" className="caliper-seg-btn" data-active={activePlateId === null ? 'true' : 'false'} onClick={() => props.onSelectPlate(null)}>All</button>
-            ) : null}
+            <button type="button" className="caliper-seg-btn" data-active={activePlateId === null ? 'true' : 'false'} onClick={() => props.onSelectPlate(null)}>All</button>
             {loaded.threeMf.plates.map((plate) => (
               <button key={plate.id} type="button" className="caliper-seg-btn" data-active={(activePlateId === plate.id || (loaded.threeMf!.plates!.length === 1 && activePlateId === null)) ? 'true' : 'false'} onClick={() => props.onSelectPlate(plate.id)}>
                 {plate.name}
@@ -323,7 +322,7 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
         </div>
       ) : null}
 
-      {(!loaded.furniture || furnitureTab === 'parts') && !isGcodeOnly ? (
+      {props.viewMode === 'model' && (!loaded.furniture || furnitureTab === 'parts') && !isGcodeOnly ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 10 }}>
           {groupedFurniture ? groupedFurniture.map(([blockName, blockParts]) => (
             <div key={blockName} style={{ marginBottom: 6 }}>
@@ -379,7 +378,7 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
         </div>
       ) : null}
 
-      {loaded.parts.length > 1 && (!loaded.furniture || furnitureTab === 'parts') ? (
+      {props.viewMode === 'model' && loaded.parts.length > 1 && (!loaded.furniture || furnitureTab === 'parts') ? (
         <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', marginBottom: 10 }}>
           <div className="caliper-row">
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Explode</span>
@@ -389,7 +388,7 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
         </div>
       ) : null}
 
-      {otherTabs.length > 0 ? (
+      {props.viewMode === 'model' && otherTabs.length > 0 ? (
         <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', marginBottom: 10 }}>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>Compare</div>
           <div className="caliper-seg" style={{ marginBottom: 6 }}>
@@ -408,8 +407,8 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
       ) : null}
 
       {printSpecs || props.buildPlateFit ? (
-        <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <div className="caliper-subheading" style={{ margin: 0 }}>Print settings & filament</div>
+        <details className="caliper-disclosure">
+          <summary>Print settings &amp; filament</summary>
           {printSpecs?.printerModel || props.buildPlateFit?.plateLabel ? (
             <div className="caliper-kv"><span className="caliper-kv-label">Printer</span><span className="caliper-kv-val">{printSpecs?.printerModel || props.buildPlateFit?.plateLabel}</span></div>
           ) : null}
@@ -495,12 +494,12 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
               ))}
             </div>
           ) : null}
-        </div>
+        </details>
       ) : null}
 
       {!loaded.furniture && !printSpecs && loaded.materials && loaded.materials.length > 0 ? (
-        <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <div className="caliper-subheading" style={{ margin: 0 }}>Materials ({loaded.materials.length})</div>
+        <details className="caliper-disclosure">
+          <summary>Materials ({loaded.materials.length})</summary>
           {loaded.materials.slice(0, 12).map((m) => (
             <div key={`${m.name}-${m.color || ''}`} className="caliper-kv">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -512,7 +511,7 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
               </span>
             </div>
           ))}
-        </div>
+        </details>
       ) : null}
     </aside>
   );

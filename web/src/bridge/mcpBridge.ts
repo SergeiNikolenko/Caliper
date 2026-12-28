@@ -244,7 +244,7 @@ export class CaliperBridge {
       };
     }
 
-    const app = new App({ name: 'caliper-workspace', version: '0.1.2' }, {}, { autoResize: false });
+    const app = new App({ name: 'caliper-workspace', version: '0.1.3' }, {}, { autoResize: false });
     this.app = app;
 
     app.onhostcontextchanged = (ctx) => this.applyHostContext(ctx);

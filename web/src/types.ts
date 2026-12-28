@@ -214,6 +214,7 @@ export interface GcodeLayerRange {
 
 export interface GcodeToolpathData {
   extrudePositions: Float32Array;
+  extrusionSizes: Float32Array;
   extrudeFeatureColors: Float32Array;
   extrudeFilamentColors: Float32Array;
   travelPositions: Float32Array;
