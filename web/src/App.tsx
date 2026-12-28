@@ -3,7 +3,9 @@ import { CaliperBridge, decodeBase64 } from './bridge/mcpBridge';
 import { AnnotationLayer, AnnotateToggle, type InitialDraftSeed } from './components/AnnotationLayer';
 import { buildSelectionModelContext, type AnnotationBatchPayload } from './components/annotationContext';
 import { AssemblyDrawer } from './components/AssemblyDrawer';
+import { PauseIcon, PlayIcon } from './components/AtlasIcons';
 import { CodexCapsule } from './components/CodexCapsule';
+import { CodexSlider } from './components/CodexControls';
 import { EmptyState } from './components/EmptyState';
 import { RightRail } from './components/RightRail';
 import { SelectionBar } from './components/SelectionBar';
@@ -1497,12 +1499,14 @@ export function App() {
     }
     const stageW = viewportHostRef.current?.clientWidth || 640;
     const stageH = viewportHostRef.current?.clientHeight || 480;
-    const rect = engine.projectPartScreenRect(part.id) ?? {
+    const proj = engine.projectPartContourAnchor(part.id);
+    const rect = proj?.rect ?? {
       left: Math.max(16, stageW * 0.35),
       top: Math.max(16, stageH * 0.35),
       width: Math.max(48, stageW * 0.3),
       height: Math.max(48, stageH * 0.3),
     };
+    const pin = proj?.surfaceAnchor ?? { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
     const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
     const sig = engine.getViewSignature();
     const cam = engine.getCameraSnapshot();
@@ -1518,7 +1522,7 @@ export function App() {
     setInitialAnnotationSeed({
       key: Date.now(),
       rect,
-      pin: { x: rect.left + rect.width, y: rect.top },
+      pin,
       element: true,
       target: {
         kind: 'object',
@@ -1564,10 +1568,16 @@ export function App() {
 
   const handleConsumeInitialSeed = useCallback(() => setInitialAnnotationSeed(null), []);
   const handleClearHover = useCallback(() => engineRef.current?.setHoveredPart(null), []);
+  const handleAnnotatedPartsChange = useCallback((ids: string[]) => engineRef.current?.setAnnotatedParts(ids), []);
   const handleCloseAnnotating = useCallback(() => {
     setAnnotating(false);
     engineRef.current?.setHoveredPart(null);
+    engineRef.current?.setAnnotatedParts([]);
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setAnnotatingMode(annotating);
+  }, [annotating]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -1762,7 +1772,7 @@ export function App() {
         if (ev.dataTransfer.types.includes('Files')) {
           ev.preventDefault();
           window.clearTimeout(dragTimer.current);
-          dragTimer.current = window.setTimeout(clearDropHint, 800);
+          dragTimer.current = window.setTimeout(clearDropHint, 400);
           setDragHover(true);
         }
       }}
@@ -1828,7 +1838,6 @@ export function App() {
             edgeBandingOverlay={overlays.edgeBanding}
             onEdgeBandingOverlayChange={(v) => { setOverlays((prev) => { const next = { ...prev, edgeBanding: v }; engineRef.current?.setOverlays(next); return next; }); }}
             onExportCutlistCSV={handleExportCutlistCSV}
-            onClose={() => setActivePanel(null)}
           />
         ) : null}
 
@@ -1907,6 +1916,7 @@ export function App() {
                 return info;
               }}
               onClearHover={handleClearHover}
+              onAnnotatedPartsChange={handleAnnotatedPartsChange}
               onInspectPoint={(cx, cy, gran) => engineRef.current!.inspectAnnotationAtPoint(cx, cy, gran)}
               onInspectRegion={(rect) => engineRef.current!.inspectAnnotationRegion(rect)}
               onGetCameraSnapshot={() => engineRef.current!.getCameraSnapshot()}
@@ -1972,7 +1982,7 @@ export function App() {
                     </span>
                   ) : (loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG) ? (
                     <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
-                      {(loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG)!.toFixed(1)} g{(loaded.print?.layerCount || loaded.threeMf?.layerCount) ? ` · ${loaded.print?.layerCount || loaded.threeMf?.layerCount} L` : ''}
+                      {(loaded.print?.estimatedWeightG || loaded.threeMf?.estimatedWeightG)!.toFixed(1)} g{(loaded.print?.layerCount || loaded.threeMf?.layerCount) ? ` · ${loaded.print?.layerCount || loaded.threeMf?.layerCount} layers` : ''}
                     </span>
                   ) : loaded.stats.volumeCm3 !== null && loaded.stats.volumeCm3 > 0 ? (
                     <span className="caliper-dim-vol" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
@@ -1991,21 +2001,19 @@ export function App() {
 
           {isFullscreen && !annotating && !activePanel && viewMode === 'layers' && activeGcodeData && (activeGcodeData.layers.length > 1 || activeGcodeData.truncated) ? (
             <div className="caliper-layer-bar" aria-label="Layer scrubber">
-              <button type="button" className="caliper-btn" style={{ height: 24, fontSize: 11, padding: '0 8px' }} onClick={() => setGcodePlaying((p) => !p)}>
-                {gcodePlaying ? 'Pause' : 'Play'}
+              <button type="button" className="caliper-icon-btn" style={{ width: 24, height: 24 }} aria-label={gcodePlaying ? 'Pause layers' : 'Play layers'} onClick={() => setGcodePlaying((p) => !p)}>
+                {gcodePlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
               </button>
-              <input
-                type="range"
-                aria-label="Scrub print layer"
-                className="caliper-range"
+              <CodexSlider
+                ariaLabel="Scrub print layer"
                 style={{ width: 150 }}
                 min={1}
                 max={activeGcodeData.layers.length}
                 value={Math.min(gcodeLayer, activeGcodeData.layers.length)}
-                onChange={(ev) => { const l = Number(ev.target.value); setGcodeLayer(l); engineRef.current?.setGcodeViewState({ maxLayer: l }); }}
+                onChange={(l) => { setGcodeLayer(l); engineRef.current?.setGcodeViewState({ maxLayer: l }); }}
               />
               <span className="tabular" style={{ fontSize: 12, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-                L{gcodeLayer}/{activeGcodeData.layers.length}
+                {gcodeLayer} / {activeGcodeData.layers.length}
                 {activeGcodeData.truncated ? ' (preview truncated)' : ''}
               </span>
             </div>
@@ -2190,12 +2198,13 @@ export function App() {
                 zIndex: 70,
                 borderRadius: 'var(--radius-popover)',
                 border: '1px dashed var(--border-strong)',
-                background: 'color-mix(in srgb, var(--surface-primary) 60%, transparent)',
+                background: 'color-mix(in srgb, var(--surface-canvas) 62%, transparent)',
+                backdropFilter: 'blur(4px)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 pointerEvents: 'none',
-                fontSize: 14,
+                fontSize: 13,
                 fontWeight: 500,
                 color: 'var(--text-primary)',
               }}

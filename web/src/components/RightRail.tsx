@@ -28,13 +28,16 @@ import type {
 import {
   CameraIcon,
   CubeIcon,
+  ExternalLinkIcon,
   FolderIcon,
+  ImageIcon,
   LayersIcon,
   RefreshIcon,
   RulerIcon,
   ScissorsIcon,
   TrashIcon,
 } from './AtlasIcons';
+import { CodexSelect, CodexSlider, CodexSwitchInline, CodexSwitchRow, type CodexSelectOption } from './CodexControls';
 
 interface RightRailProps {
   activePanel: RailPanel;
@@ -98,6 +101,26 @@ const RAIL_ITEMS: Array<{
   { id: 'measure', label: 'Measure & geometry', hotkey: 'M', Icon: RulerIcon },
   { id: 'camera', label: 'Camera & export', hotkey: 'O', Icon: CameraIcon },
 ];
+
+const BUILD_PLATE_OPTIONS: readonly CodexSelectOption<BuildPlatePreset>[] = [
+  { value: 'auto', label: 'Auto (from file)' },
+  { value: 'off', label: 'Off' },
+  { value: 'a1mini', label: 'Bambu A1 mini (180×180)' },
+  { value: 'bambu256', label: 'Bambu A1 / P1 / X1 (256×256)' },
+  { value: 'h2d', label: 'Bambu H2D (350×320)' },
+  { value: 'prusa', label: 'Prusa MK4 / Core One (250×210)' },
+  { value: 'voron300', label: 'Voron 300 (300×300)' },
+];
+
+const BUILD_SURFACE_OPTIONS: readonly CodexSelectOption<BuildPlateSurface>[] = [
+  { value: 'auto', label: 'Surface: Auto' },
+  { value: 'textured_pei', label: 'Textured PEI Plate' },
+  { value: 'smooth_pei', label: 'Smooth PEI / High Temp' },
+  { value: 'cool_plate', label: 'Cool / SuperTack Plate' },
+  { value: 'engineering', label: 'Engineering Plate' },
+];
+
+const MATERIAL_OPTIONS: readonly CodexSelectOption<string>[] = Object.keys(MATERIAL_DENSITIES).map((m) => ({ value: m, label: m }));
 
 export function RightRail(props: RightRailProps) {
   const [measureTab, setMeasureTab] = useState<'measure' | 'geometry'>('measure');
@@ -179,51 +202,22 @@ export function RightRail(props: RightRailProps) {
           </div>
 
           {loaded?.hasSourceMaterials ? (
-            <label className="caliper-check caliper-row" style={{ marginBottom: 6 }}>
-              <span>Matte clay override</span>
-              <input
-                type="checkbox"
+            <div style={{ marginBottom: 6 }}>
+              <CodexSwitchRow
+                label="Matte clay"
                 checked={props.clayOverride}
-                onChange={(ev) => props.onClayOverrideChange(ev.target.checked)}
+                onChange={props.onClayOverrideChange}
               />
-            </label>
+            </div>
           ) : null}
 
-          <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <label className="caliper-check caliper-row">
-              <span>Bed grid</span>
-              <input
-                type="checkbox"
-                checked={props.overlays.grid}
-                onChange={(ev) => props.onOverlaysChange({ grid: ev.target.checked })}
-              />
-            </label>
-            <label className="caliper-check caliper-row">
-              <span>Axes</span>
-              <input
-                type="checkbox"
-                checked={props.overlays.axes}
-                onChange={(ev) => props.onOverlaysChange({ axes: ev.target.checked })}
-              />
-            </label>
-            <label className="caliper-check caliper-row">
-              <span>Bounding box</span>
-              <input
-                type="checkbox"
-                checked={props.overlays.bbox}
-                onChange={(ev) => props.onOverlaysChange({ bbox: ev.target.checked })}
-              />
-            </label>
-            <label className="caliper-check caliper-row">
-              <span>Overhangs</span>
-              <input
-                type="checkbox"
-                checked={props.overlays.overhangs}
-                onChange={(ev) => props.onOverlaysChange({ overhangs: ev.target.checked })}
-              />
-            </label>
+          <div className="caliper-switch-group" style={{ paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+            <CodexSwitchRow label="Bed grid" checked={props.overlays.grid} onChange={(v) => props.onOverlaysChange({ grid: v })} />
+            <CodexSwitchRow label="Axes" checked={props.overlays.axes} onChange={(v) => props.onOverlaysChange({ axes: v })} />
+            <CodexSwitchRow label="Bounding box" checked={props.overlays.bbox} onChange={(v) => props.onOverlaysChange({ bbox: v })} />
+            <CodexSwitchRow label="Overhangs" checked={props.overlays.overhangs} onChange={(v) => props.onOverlaysChange({ overhangs: v })} />
             {props.overlays.overhangs ? (
-              <div className="caliper-seg" style={{ marginBottom: 4 }}>
+              <div className="caliper-seg" style={{ margin: '4px 0' }}>
                 {([45, 55] as const).map((deg) => (
                   <button
                     key={deg}
@@ -237,44 +231,26 @@ export function RightRail(props: RightRailProps) {
                 ))}
               </div>
             ) : null}
+            {loaded?.furniture ? (
+              <CodexSwitchRow label="Edge banding" checked={props.overlays.edgeBanding} onChange={(v) => props.onOverlaysChange({ edgeBanding: v })} />
+            ) : null}
           </div>
 
-          {loaded?.furniture ? (
-            <label className="caliper-check caliper-row" style={{ marginTop: 4 }}>
-              <span>Edge banding</span>
-              <input type="checkbox" checked={props.overlays.edgeBanding} onChange={(ev) => props.onOverlaysChange({ edgeBanding: ev.target.checked })} />
-            </label>
-          ) : null}
-
-          <div style={{ paddingTop: 8, marginTop: 8, borderTop: '1px solid var(--border-default)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Printer build plate</div>
-            <select
-              aria-label="Build plate preset"
-              className="caliper-select"
+          <div style={{ paddingTop: 8, marginTop: 8, borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="caliper-subheading" style={{ margin: 0 }}>Build plate</div>
+            <CodexSelect
+              ariaLabel="Build plate preset"
               value={props.overlays.buildPlate}
-              onChange={(ev) => props.onOverlaysChange({ buildPlate: ev.target.value as BuildPlatePreset })}
-            >
-              <option value="auto">Auto (from file)</option>
-              <option value="off">Off</option>
-              <option value="a1mini">Bambu A1 mini (180×180×180)</option>
-              <option value="bambu256">Bambu A1 / P1 / X1 (256×256×256)</option>
-              <option value="h2d">Bambu H2D (350×320×325)</option>
-              <option value="prusa">Prusa MK4 / Core One (250×210×220)</option>
-              <option value="voron300">Voron 300 (300×300×300)</option>
-            </select>
+              options={BUILD_PLATE_OPTIONS}
+              onChange={(val) => props.onOverlaysChange({ buildPlate: val })}
+            />
             {props.overlays.buildPlate !== 'off' ? (
-              <select
-                aria-label="Build plate surface"
-                className="caliper-select"
+              <CodexSelect
+                ariaLabel="Build plate surface"
                 value={props.overlays.buildPlateSurface}
-                onChange={(ev) => props.onOverlaysChange({ buildPlateSurface: ev.target.value as BuildPlateSurface })}
-              >
-                <option value="auto">Surface: Auto</option>
-                <option value="textured_pei">Textured PEI Plate</option>
-                <option value="smooth_pei">Smooth PEI / High Temp</option>
-                <option value="cool_plate">Cool / SuperTack Plate</option>
-                <option value="engineering">Engineering Plate</option>
-              </select>
+                options={BUILD_SURFACE_OPTIONS}
+                onChange={(val) => props.onOverlaysChange({ buildPlateSurface: val })}
+              />
             ) : null}
           </div>
 
@@ -348,14 +324,12 @@ export function RightRail(props: RightRailProps) {
                     <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Point size</span>
                     <span className="tabular" style={{ fontSize: 12 }}>{props.plyPointSize} px</span>
                   </div>
-                  <input
-                    type="range"
-                    aria-label="Point cloud point size"
-                    className="caliper-range"
+                  <CodexSlider
+                    ariaLabel="Point cloud point size"
                     min={1}
                     max={8}
                     value={props.plyPointSize}
-                    onChange={(ev) => props.onPlyOptionsChange(props.plyAsPoints, Number(ev.target.value))}
+                    onChange={(sz) => props.onPlyOptionsChange(props.plyAsPoints, sz)}
                   />
                 </div>
               ) : null}
@@ -376,16 +350,12 @@ export function RightRail(props: RightRailProps) {
                 </button>
               </div>
               {loaded.animations.length > 1 ? (
-                <select
-                  aria-label="Animation clip"
-                  className="caliper-select"
-                  value={props.animClipIndex}
-                  onChange={(ev) => props.onAnimChange(true, Number(ev.target.value))}
-                >
-                  {loaded.animations.map((clip, i) => (
-                    <option key={clip.name || i} value={i}>{clip.name || `Clip ${i + 1}`}</option>
-                  ))}
-                </select>
+                <CodexSelect
+                  ariaLabel="Animation clip"
+                  value={String(props.animClipIndex)}
+                  options={loaded.animations.map((clip, i) => ({ value: String(i), label: clip.name || `Clip ${i + 1}` }))}
+                  onChange={(val) => props.onAnimChange(true, Number(val))}
+                />
               ) : null}
             </div>
           ) : null}
@@ -396,9 +366,11 @@ export function RightRail(props: RightRailProps) {
         <section className="caliper-popover" aria-label="Clipping planes">
           <div className="caliper-row" style={{ marginBottom: 8 }}>
             <h2 className="caliper-section-title" style={{ margin: 0 }}>Clipping</h2>
-            <button type="button" className="caliper-btn" style={{ height: 22, fontSize: 11, padding: '0 7px' }} onClick={props.onResetClipping}>
-              Reset
-            </button>
+            {(props.clipping.x.enabled || props.clipping.y.enabled || props.clipping.z.enabled) ? (
+              <button type="button" className="caliper-ghost-link" onClick={props.onResetClipping}>
+                Reset
+              </button>
+            ) : null}
           </div>
 
           {([['x', 0], ['y', 1], ['z', 2]] as const).map(([axis, idx]) => {
@@ -412,15 +384,14 @@ export function RightRail(props: RightRailProps) {
             return (
               <div key={axis} style={{ marginBottom: 10 }}>
                 <div className="caliper-row">
-                  <label className="caliper-check">
-                    <input
-                      type="checkbox"
-                      aria-label={`Clip ${axisUpper}`}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <CodexSwitchInline
+                      ariaLabel={`Clip ${axisUpper}`}
                       checked={cfg.enabled}
-                      onChange={(ev) => updateAxis({ enabled: ev.target.checked })}
+                      onChange={(v) => updateAxis({ enabled: v })}
                     />
-                    <span className="tabular">{axisUpper}</span>
-                  </label>
+                    <span className="tabular" style={{ fontSize: 13, color: cfg.enabled ? 'var(--text-primary)' : 'var(--text-secondary)' }}>{axisUpper}</span>
+                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     <input
                       type="number"
@@ -434,8 +405,8 @@ export function RightRail(props: RightRailProps) {
                     <button
                       type="button"
                       aria-label={`Flip ${axisUpper} clipping plane`}
-                      className="caliper-btn"
-                      style={{ height: 24, fontSize: 11, padding: '0 6px' }}
+                      className="caliper-soft-btn"
+                      style={{ height: 24, fontSize: 11, padding: '0 7px' }}
                       disabled={!cfg.enabled}
                       onClick={() => updateAxis({ flipped: !cfg.flipped })}
                     >
@@ -443,37 +414,26 @@ export function RightRail(props: RightRailProps) {
                     </button>
                   </div>
                 </div>
-                <input
-                  type="range"
-                  aria-label={`Clip ${axisUpper} slider`}
-                  className="caliper-range"
+                <CodexSlider
+                  ariaLabel={`Clip ${axisUpper} slider`}
                   min={lo}
                   max={hi}
                   step={0.2}
                   disabled={!cfg.enabled}
                   value={cfg.positionMm}
-                  onChange={(ev) => updateAxis({ positionMm: Number(ev.target.value) })}
+                  onChange={(val) => updateAxis({ positionMm: val })}
                 />
               </div>
             );
           })}
 
-          <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-default)' }}>
-            <label className="caliper-check caliper-row" data-disabled={!solidCapAllowed ? 'true' : 'false'}>
-              <span>Solid cap fill</span>
-              <input
-                type="checkbox"
-                aria-label="Solid cap fill"
-                disabled={!solidCapAllowed}
-                checked={solidCapAllowed && props.clipping.solidCap}
-                onChange={(ev) => props.onClippingChange({ ...props.clipping, solidCap: ev.target.checked })}
-              />
-            </label>
-            {!solidCapAllowed && loaded ? (
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                Requires verified watertight solid in opaque shading.
-              </div>
-            ) : null}
+          <div style={{ paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+            <CodexSwitchRow
+              label="Solid cap fill"
+              disabled={!solidCapAllowed}
+              checked={solidCapAllowed && props.clipping.solidCap}
+              onChange={(v) => props.onClippingChange({ ...props.clipping, solidCap: v })}
+            />
           </div>
         </section>
       ) : null}
@@ -568,28 +528,21 @@ export function RightRail(props: RightRailProps) {
                 </span>
               </div>
               {(loaded.stats.manifold.openEdges ?? 0) > 0 ? (
-                <label className="caliper-check caliper-row">
-                  <span style={{ fontSize: 12 }}>Highlight open edges</span>
-                  <input
-                    type="checkbox"
-                    checked={props.overlays.openEdges}
-                    onChange={(ev) => props.onOverlaysChange({ openEdges: ev.target.checked })}
-                  />
-                </label>
+                <CodexSwitchRow
+                  label="Highlight open edges"
+                  checked={props.overlays.openEdges}
+                  onChange={(v) => props.onOverlaysChange({ openEdges: v })}
+                />
               ) : null}
               {estMassG !== null ? (
-                <div className="caliper-row" style={{ paddingTop: 6, borderTop: '1px solid var(--border-default)' }}>
-                  <select
-                    aria-label="Filament material density"
-                    className="caliper-select"
-                    style={{ width: 92 }}
+                <div className="caliper-row" style={{ paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+                  <CodexSelect
+                    ariaLabel="Filament material density"
+                    style={{ width: 100 }}
                     value={materialName}
-                    onChange={(ev) => setMaterialName(ev.target.value)}
-                  >
-                    {Object.keys(MATERIAL_DENSITIES).map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                    options={MATERIAL_OPTIONS}
+                    onChange={setMaterialName}
+                  />
                   <span className="tabular" style={{ fontSize: 12, fontWeight: 500 }}>{estMassG} g</span>
                 </div>
               ) : null}
@@ -600,69 +553,65 @@ export function RightRail(props: RightRailProps) {
 
       {activePanel === 'camera' ? (
         <section className="caliper-popover" aria-label="Camera and file actions">
-          <h2 className="caliper-section-title">Projection</h2>
+          <h2 className="caliper-section-title">Camera</h2>
           <div className="caliper-seg" style={{ marginBottom: 10 }}>
             <button type="button" className="caliper-seg-btn" data-active={props.projection === 'perspective' ? 'true' : 'false'} onClick={() => props.onProjectionChange('perspective')}>Perspective</button>
             <button type="button" className="caliper-seg-btn" data-active={props.projection === 'orthographic' ? 'true' : 'false'} onClick={() => props.onProjectionChange('orthographic')}>Orthographic</button>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4, marginBottom: 10 }}>
+          <div className="caliper-view-grid">
             {([
               ['iso', 'Iso'], ['front', 'Front'], ['back', 'Back'],
               ['left', 'Left'], ['right', 'Right'], ['top', 'Top'],
               ['bottom', 'Bottom'],
             ] as Array<[CameraViewPreset, string]>).map(([preset, lbl]) => (
-              <button key={preset} type="button" className="caliper-btn" style={{ fontSize: 12, height: 26 }} onClick={() => props.onSelectView(preset)}>
+              <button key={preset} type="button" className="caliper-view-chip" onClick={() => props.onSelectView(preset)}>
                 {lbl}
               </button>
             ))}
-            <button type="button" className="caliper-btn" style={{ fontSize: 12, height: 26 }} onClick={props.onFitView}>Fit</button>
-            <button type="button" className="caliper-btn" style={{ fontSize: 12, height: 26 }} onClick={props.onResetView}>Reset</button>
+            <button type="button" className="caliper-view-chip" onClick={props.onFitView}>Fit</button>
+            <button type="button" className="caliper-view-chip" onClick={props.onResetView}>Reset</button>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px solid var(--border-default)', marginBottom: 10 }}>
-            <div className="caliper-seg">
-              <button type="button" className="caliper-seg-btn" data-active={props.navMode === 'turntable' ? 'true' : 'false'} onClick={() => props.onNavModeChange('turntable')}>Turntable</button>
-              <button type="button" className="caliper-seg-btn" data-active={props.navMode === 'trackball' ? 'true' : 'false'} onClick={() => props.onNavModeChange('trackball')}>Trackball</button>
-            </div>
-            <div className="caliper-seg">
-              <button type="button" className="caliper-seg-btn" data-active={props.trackpadPreset === 'classic' ? 'true' : 'false'} onClick={() => props.onTrackpadPresetChange('classic')}>Scroll: Zoom</button>
-              <button type="button" className="caliper-seg-btn" data-active={props.trackpadPreset === 'bambu' ? 'true' : 'false'} onClick={() => props.onTrackpadPresetChange('bambu')}>Scroll: Orbit</button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 8, borderTop: '1px solid var(--border-default)' }}>
-            <button type="button" className="caliper-btn" disabled={!loaded} onClick={() => props.onExportPNG(false)}>Save PNG</button>
-            <button type="button" className="caliper-btn" disabled={!loaded} onClick={() => props.onExportPNG(true)}>Save transparent PNG</button>
-            <button type="button" className="caliper-btn" disabled={!loaded || props.recordingTurntable} onClick={props.onExportTurntable}>
-              {props.recordingTurntable ? 'Recording…' : 'Save 360° turntable'}
+          <div className="caliper-action-list">
+            <button type="button" className="caliper-action-row" disabled={!loaded} onClick={() => props.onExportPNG(false)}>
+              <ImageIcon size={15} />
+              <span>Save PNG</span>
+            </button>
+            <button type="button" className="caliper-action-row" disabled={!loaded} onClick={() => props.onExportPNG(true)}>
+              <ImageIcon size={15} />
+              <span>Save transparent PNG</span>
+            </button>
+            <button type="button" className="caliper-action-row" disabled={!loaded || props.recordingTurntable} onClick={props.onExportTurntable}>
+              <CameraIcon size={15} />
+              <span>{props.recordingTurntable ? 'Recording…' : 'Save 360° turntable'}</span>
             </button>
           </div>
 
           {hasDiskPath ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 8, marginTop: 8, borderTop: '1px solid var(--border-default)' }}>
-              <button type="button" className="caliper-btn" onClick={props.onReloadActive}>
-                <RefreshIcon size={13} />
-                Reload from disk
+            <div className="caliper-action-list">
+              <button type="button" className="caliper-action-row" onClick={props.onReloadActive}>
+                <RefreshIcon size={15} />
+                <span>Reload from disk</span>
               </button>
               {props.openWithSupported ? (
                 <>
-                  <button type="button" className="caliper-btn" onClick={() => props.onFileAction('reveal')}>
-                    <FolderIcon size={13} />
-                    Reveal in Finder
+                  <button type="button" className="caliper-action-row" onClick={() => props.onFileAction('reveal')}>
+                    <FolderIcon size={15} />
+                    <span>Reveal in Finder</span>
                   </button>
-                  <button type="button" className="caliper-btn" onClick={() => props.onFileAction('open_default')}>
-                    Open Default
+                  <button type="button" className="caliper-action-row" onClick={() => props.onFileAction('open_default')}>
+                    <ExternalLinkIcon size={15} />
+                    <span>Open Default</span>
                   </button>
                   {props.openWithApps.slice(0, 5).map((app) => (
                     <button
                       key={app.id}
                       type="button"
-                      className="caliper-btn"
-                      style={{ justifyContent: 'flex-start' }}
+                      className="caliper-action-row"
                       onClick={() => props.onFileAction('open_with', app.id)}
                     >
-                      {app.iconUrl ? <img src={app.iconUrl} alt="" width={16} height={16} style={{ borderRadius: 3 }} /> : null}
+                      {app.iconUrl ? <img src={app.iconUrl} alt="" width={15} height={15} style={{ borderRadius: 3 }} /> : <ExternalLinkIcon size={15} />}
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Open in {app.name}</span>
                     </button>
                   ))}
@@ -670,6 +619,20 @@ export function RightRail(props: RightRailProps) {
               ) : null}
             </div>
           ) : null}
+
+          <details className="caliper-disclosure" style={{ marginTop: 6 }}>
+            <summary>Navigation</summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="caliper-seg">
+                <button type="button" className="caliper-seg-btn" data-active={props.navMode === 'turntable' ? 'true' : 'false'} onClick={() => props.onNavModeChange('turntable')}>Turntable</button>
+                <button type="button" className="caliper-seg-btn" data-active={props.navMode === 'trackball' ? 'true' : 'false'} onClick={() => props.onNavModeChange('trackball')}>Trackball</button>
+              </div>
+              <div className="caliper-seg">
+                <button type="button" className="caliper-seg-btn" data-active={props.trackpadPreset === 'classic' ? 'true' : 'false'} onClick={() => props.onTrackpadPresetChange('classic')}>Scroll: Zoom</button>
+                <button type="button" className="caliper-seg-btn" data-active={props.trackpadPreset === 'bambu' ? 'true' : 'false'} onClick={() => props.onTrackpadPresetChange('bambu')}>Scroll: Orbit</button>
+              </div>
+            </div>
+          </details>
         </section>
       ) : null}
     </Tooltip.Provider>

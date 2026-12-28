@@ -30,6 +30,7 @@ export function SelectionBar({
         ) : null}
         <span className="caliper-selection-name" title={part.name}>{part.name}</span>
         <span className="caliper-selection-dims tabular">{dims}</span>
+        <span className="caliper-selection-divider" aria-hidden="true" />
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
             <button type="button" className="caliper-icon-btn caliper-selection-tool" aria-label="Focus selected object" onClick={onFocusPart}>
@@ -63,20 +64,29 @@ export function SelectionBar({
             </Tooltip.Portal>
           </Tooltip.Root>
         ) : null}
-        <button type="button" className="caliper-icon-btn caliper-selection-tool" aria-label="Clear selection" onClick={onClear}>
-          <CloseIcon size={13} />
-        </button>
         <span className="caliper-selection-divider" aria-hidden="true" />
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
-            <button type="button" className="caliper-annotate-toggle" aria-label="Annotate selected object" onClick={onAnnotatePart}>
-              <AnnotateIcon size={16} />
+            <button type="button" className="caliper-selection-annotate" aria-label="Annotate selected object" onClick={onAnnotatePart}>
+              <AnnotateIcon size={15} />
               <span>Annotate</span>
             </button>
           </Tooltip.Trigger>
           <Tooltip.Portal>
             <Tooltip.Content className="caliper-tooltip" side="top" sideOffset={6}>
               <span>Comment on this object for Codex</span>
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        </Tooltip.Root>
+        <Tooltip.Root>
+          <Tooltip.Trigger asChild>
+            <button type="button" className="caliper-icon-btn caliper-selection-tool" aria-label="Clear selection" onClick={onClear}>
+              <CloseIcon size={13} />
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Content className="caliper-tooltip" side="top" sideOffset={6}>
+              <span>Clear selection</span>
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip.Root>
