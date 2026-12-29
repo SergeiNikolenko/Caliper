@@ -11,7 +11,7 @@ import type {
   PrintMetadata,
   ViewMode,
 } from '../types';
-import { EyeIcon, EyeOffIcon, PauseIcon, PlayIcon } from './AtlasIcons';
+import { CloseIcon, CubeIcon, EyeIcon, EyeOffIcon, LayersIcon, PauseIcon, PlayIcon } from './AtlasIcons';
 import { CodexSelect, CodexSlider, CodexSwitchRow } from './CodexControls';
 
 interface AssemblyDrawerProps {
@@ -47,6 +47,7 @@ interface AssemblyDrawerProps {
   edgeBandingOverlay: boolean;
   onEdgeBandingOverlayChange: (v: boolean) => void;
   onExportCutlistCSV: () => void;
+  onClose: () => void;
 }
 
 function resolvePrintSpecs(loaded: LoadedModel, activePlateId: number | null, gcodeData: GcodeToolpathData | null): PrintMetadata | null {
@@ -138,20 +139,44 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
     <aside className="caliper-popover caliper-assembly" aria-label={title}>
       <div className="caliper-row" style={{ marginBottom: 8 }}>
         <span className="caliper-section-title" style={{ margin: 0 }}>{title}</span>
-        {props.viewMode === 'model' && loaded.parts.some((p) => !p.visible) ? (
-          <button type="button" className="caliper-ghost-link" onClick={() => props.onIsolatePart(null)}>
-            Show all
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {props.viewMode === 'model' && loaded.parts.some((p) => !p.visible) ? (
+            <button type="button" className="caliper-ghost-link" onClick={() => props.onIsolatePart(null)}>
+              Show all
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="caliper-icon-btn caliper-panel-close"
+            aria-label={`Close ${title}`}
+            onClick={props.onClose}
+          >
+            <CloseIcon size={14} />
           </button>
-        ) : null}
+        </div>
       </div>
 
       {canViewLayers && !isGcodeOnly ? (
-        <div className="caliper-seg" style={{ marginBottom: 10 }}>
-          <button type="button" className="caliper-seg-btn" data-active={props.viewMode === 'model' ? 'true' : 'false'} onClick={() => props.onViewModeChange('model')}>
-            Model
+        <div className="caliper-seg" role="group" aria-label="View mode" style={{ marginBottom: 10 }}>
+          <button
+            type="button"
+            className="caliper-seg-btn"
+            data-active={props.viewMode === 'model' ? 'true' : 'false'}
+            aria-pressed={props.viewMode === 'model'}
+            onClick={() => props.onViewModeChange('model')}
+          >
+            <CubeIcon size={13} />
+            <span>Full model</span>
           </button>
-          <button type="button" className="caliper-seg-btn" data-active={props.viewMode === 'layers' ? 'true' : 'false'} onClick={() => props.onViewModeChange('layers')}>
-            {props.gcodeLoading ? 'Loading…' : 'Layers'}
+          <button
+            type="button"
+            className="caliper-seg-btn"
+            data-active={props.viewMode === 'layers' ? 'true' : 'false'}
+            aria-pressed={props.viewMode === 'layers'}
+            onClick={() => props.onViewModeChange('layers')}
+          >
+            <LayersIcon size={13} />
+            <span>{props.gcodeLoading ? 'Loading…' : 'Layers'}</span>
           </button>
         </div>
       ) : null}
@@ -182,21 +207,25 @@ export function AssemblyDrawer(props: AssemblyDrawerProps) {
                 : `Preview truncated: showing ${gcodeData.layers.length} of ${Math.max(gcodeData.print.layerCount || gcodeData.layers.length, gcodeData.layers.length)} layers.`}
             </div>
           ) : null}
-          <CodexSlider
-            ariaLabel="Print layer"
-            min={1}
-            max={totalLayers}
-            value={Math.min(props.gcodeLayer, totalLayers)}
-            onChange={props.onGcodeLayerChange}
-          />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <button type="button" className="caliper-soft-btn" style={{ width: 28, padding: 0 }} aria-label="Previous layer" onClick={() => props.onGcodeLayerChange(Math.max(1, props.gcodeLayer - 1))}>−</button>
-            <button type="button" className="caliper-soft-btn" style={{ flex: 1 }} onClick={() => props.onGcodePlayingChange(!props.gcodePlaying)}>
-              {props.gcodePlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
-              {props.gcodePlaying ? 'Pause' : 'Play layers'}
-            </button>
-            <button type="button" className="caliper-soft-btn" style={{ width: 28, padding: 0 }} aria-label="Next layer" onClick={() => props.onGcodeLayerChange(Math.min(totalLayers, props.gcodeLayer + 1))}>+</button>
-          </div>
+          {totalLayers > 1 ? (
+            <>
+              <CodexSlider
+                ariaLabel="Print layer"
+                min={1}
+                max={totalLayers}
+                value={Math.min(props.gcodeLayer, totalLayers)}
+                onChange={props.onGcodeLayerChange}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button type="button" className="caliper-soft-btn" style={{ width: 28, padding: 0 }} aria-label="Previous layer" onClick={() => props.onGcodeLayerChange(Math.max(1, props.gcodeLayer - 1))}>−</button>
+                <button type="button" className="caliper-soft-btn" style={{ flex: 1 }} onClick={() => props.onGcodePlayingChange(!props.gcodePlaying)}>
+                  {props.gcodePlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
+                  {props.gcodePlaying ? 'Pause' : 'Play layers'}
+                </button>
+                <button type="button" className="caliper-soft-btn" style={{ width: 28, padding: 0 }} aria-label="Next layer" onClick={() => props.onGcodeLayerChange(Math.min(totalLayers, props.gcodeLayer + 1))}>+</button>
+              </div>
+            </>
+          ) : null}
           <div className="caliper-seg">
             <button type="button" className="caliper-seg-btn" data-active={props.gcodeColorMode === 'feature' ? 'true' : 'false'} onClick={() => props.onGcodeColorModeChange('feature')}>Line type</button>
             <button type="button" className="caliper-seg-btn" data-active={props.gcodeColorMode === 'filament' ? 'true' : 'false'} onClick={() => props.onGcodeColorModeChange('filament')}>Filament</button>

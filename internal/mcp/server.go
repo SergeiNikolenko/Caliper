@@ -22,7 +22,7 @@ import (
 const (
 	ServerName        = "caliper"
 	ServerTitle       = "Caliper"
-	ServerVersion     = "0.1.4"
+	ServerVersion     = "0.1.5"
 	WorkspaceURI      = "ui://caliper/workspace-v1.html"
 	ResourceMimeType  = "text/html;profile=mcp-app"
 	maxStdioLineBytes = 16 << 20

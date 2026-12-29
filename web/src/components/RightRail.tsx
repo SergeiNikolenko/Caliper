@@ -1,5 +1,5 @@
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   formatManifoldText,
   isManifoldSolidCapEligible,
@@ -27,6 +27,7 @@ import type {
 } from '../types';
 import {
   CameraIcon,
+  CloseIcon,
   CubeIcon,
   ExternalLinkIcon,
   FolderIcon,
@@ -40,6 +41,8 @@ import {
 import { CodexSelect, CodexSlider, CodexSwitchInline, CodexSwitchRow, type CodexSelectOption } from './CodexControls';
 
 interface RightRailProps {
+  showTools: boolean;
+  leadingControl?: ReactNode;
   activePanel: RailPanel;
   onTogglePanel: (panel: Exclude<RailPanel, null>) => void;
   loaded: LoadedModel | null;
@@ -149,38 +152,48 @@ export function RightRail(props: RightRailProps) {
 
   return (
     <Tooltip.Provider delayDuration={250}>
-      <div className="caliper-rail" role="toolbar" aria-label="3D inspection tools">
-        {RAIL_ITEMS.map((item) => {
-          const active = activePanel === item.id;
-          const Icon = item.Icon;
-          return (
-            <Tooltip.Root key={item.id}>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  className="caliper-icon-btn"
-                  data-active={active ? 'true' : 'false'}
-                  aria-label={item.label}
-                  aria-pressed={active}
-                  onClick={() => props.onTogglePanel(item.id)}
-                >
-                  <Icon size={16} />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content className="caliper-tooltip" side="left" sideOffset={8}>
-                  <span>{item.label}</span>
-                  {item.hotkey ? <kbd className="caliper-kbd">{item.hotkey}</kbd> : null}
-                </Tooltip.Content>
-              </Tooltip.Portal>
-            </Tooltip.Root>
-          );
-        })}
+      <div className="caliper-top-right-bar">
+        {props.leadingControl}
+        {props.showTools ? (
+          <div className="caliper-rail" role="toolbar" aria-label="3D inspection tools">
+            {RAIL_ITEMS.map((item) => {
+              const active = activePanel === item.id;
+              const Icon = item.Icon;
+              return (
+                <Tooltip.Root key={item.id}>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="caliper-icon-btn"
+                      data-active={active ? 'true' : 'false'}
+                      aria-label={item.label}
+                      aria-pressed={active}
+                      onClick={() => props.onTogglePanel(item.id)}
+                    >
+                      <Icon size={16} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="caliper-tooltip" side="bottom" align="end" sideOffset={8}>
+                      <span>{item.label}</span>
+                      {item.hotkey ? <kbd className="caliper-kbd">{item.hotkey}</kbd> : null}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
-      {activePanel === 'shading' ? (
+      {props.showTools && activePanel === 'shading' ? (
         <section className="caliper-popover" aria-label="Display settings">
-          <h2 className="caliper-section-title">Shading</h2>
+          <div className="caliper-row" style={{ marginBottom: 8 }}>
+            <h2 className="caliper-section-title" style={{ margin: 0 }}>Display</h2>
+            <button type="button" className="caliper-icon-btn caliper-panel-close" aria-label="Close Display" onClick={() => props.onTogglePanel('shading')}>
+              <CloseIcon size={14} />
+            </button>
+          </div>
           <div className="caliper-seg" style={{ marginBottom: 10 }}>
             {([
               ['solid', 'Solid'],
@@ -362,15 +375,20 @@ export function RightRail(props: RightRailProps) {
         </section>
       ) : null}
 
-      {activePanel === 'section' ? (
+      {props.showTools && activePanel === 'section' ? (
         <section className="caliper-popover" aria-label="Clipping planes">
           <div className="caliper-row" style={{ marginBottom: 8 }}>
             <h2 className="caliper-section-title" style={{ margin: 0 }}>Clipping</h2>
-            {(props.clipping.x.enabled || props.clipping.y.enabled || props.clipping.z.enabled) ? (
-              <button type="button" className="caliper-ghost-link" onClick={props.onResetClipping}>
-                Reset
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              {(props.clipping.x.enabled || props.clipping.y.enabled || props.clipping.z.enabled) ? (
+                <button type="button" className="caliper-ghost-link" onClick={props.onResetClipping}>
+                  Reset
+                </button>
+              ) : null}
+              <button type="button" className="caliper-icon-btn caliper-panel-close" aria-label="Close Clipping" onClick={() => props.onTogglePanel('section')}>
+                <CloseIcon size={14} />
               </button>
-            ) : null}
+            </div>
           </div>
 
           {([['x', 0], ['y', 1], ['z', 2]] as const).map(([axis, idx]) => {
@@ -438,8 +456,14 @@ export function RightRail(props: RightRailProps) {
         </section>
       ) : null}
 
-      {activePanel === 'measure' ? (
+      {props.showTools && activePanel === 'measure' ? (
         <section className="caliper-popover" aria-label="Measure and geometry">
+          <div className="caliper-row" style={{ marginBottom: 8 }}>
+            <h2 className="caliper-section-title" style={{ margin: 0 }}>Measure &amp; Geometry</h2>
+            <button type="button" className="caliper-icon-btn caliper-panel-close" aria-label="Close Measure" onClick={() => props.onTogglePanel('measure')}>
+              <CloseIcon size={14} />
+            </button>
+          </div>
           <div className="caliper-seg" style={{ marginBottom: 10 }}>
             <button type="button" className="caliper-seg-btn" data-active={measureTab === 'measure' ? 'true' : 'false'} onClick={() => setMeasureTab('measure')}>Measure</button>
             <button type="button" className="caliper-seg-btn" data-active={measureTab === 'geometry' ? 'true' : 'false'} onClick={() => setMeasureTab('geometry')}>Geometry</button>
@@ -551,9 +575,14 @@ export function RightRail(props: RightRailProps) {
         </section>
       ) : null}
 
-      {activePanel === 'camera' ? (
+      {props.showTools && activePanel === 'camera' ? (
         <section className="caliper-popover" aria-label="Camera and file actions">
-          <h2 className="caliper-section-title">Camera</h2>
+          <div className="caliper-row" style={{ marginBottom: 8 }}>
+            <h2 className="caliper-section-title" style={{ margin: 0 }}>Camera</h2>
+            <button type="button" className="caliper-icon-btn caliper-panel-close" aria-label="Close Camera" onClick={() => props.onTogglePanel('camera')}>
+              <CloseIcon size={14} />
+            </button>
+          </div>
           <div className="caliper-seg" style={{ marginBottom: 10 }}>
             <button type="button" className="caliper-seg-btn" data-active={props.projection === 'perspective' ? 'true' : 'false'} onClick={() => props.onProjectionChange('perspective')}>Perspective</button>
             <button type="button" className="caliper-seg-btn" data-active={props.projection === 'orthographic' ? 'true' : 'false'} onClick={() => props.onProjectionChange('orthographic')}>Orthographic</button>
