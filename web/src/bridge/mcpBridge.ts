@@ -193,6 +193,9 @@ export class CaliperBridge {
       document.documentElement.dataset.theme = ctx.theme;
       this.themeListener?.(ctx.theme);
     }
+    if (ctx.safeAreaInsets) {
+      document.documentElement.style.setProperty('--host-bottom', ctx.safeAreaInsets.bottom + 'px');
+    }
     if (ctx.styles?.variables) {
       applyHostStyleVariables(ctx.styles.variables);
     }
@@ -244,7 +247,7 @@ export class CaliperBridge {
       };
     }
 
-    const app = new App({ name: 'caliper-workspace', version: '0.2.0' }, {}, { autoResize: false });
+    const app = new App({ name: 'caliper-workspace', version: '0.2.1' }, {}, { autoResize: false });
     this.app = app;
 
     app.onhostcontextchanged = (ctx) => this.applyHostContext(ctx);

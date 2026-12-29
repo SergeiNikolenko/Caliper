@@ -1769,6 +1769,7 @@ export function App() {
   return (
     <div
       className="caliper-shell"
+      data-host-fullscreen={isFullscreen && window.parent !== window ? '' : undefined}
       onDragOver={(ev) => {
         if (ev.dataTransfer.types.includes('Files')) {
           ev.preventDefault();
@@ -2048,7 +2049,7 @@ export function App() {
           {!annotating && (loaded || (isFullscreen && tabs.length > 0)) ? (
             <RightRail
               showTools={isFullscreen && tabs.length > 0}
-              leadingControl={loaded ? <AnnotateToggle active={false} onToggle={toggleAnnotating} /> : null}
+              leadingControl={loaded ? <AnnotateToggle onToggle={toggleAnnotating} /> : null}
               activePanel={activePanel}
               onTogglePanel={(p) => setActivePanel((cur) => (cur === p ? null : p))}
               loaded={loaded}
@@ -2201,7 +2202,7 @@ export function App() {
               role="status"
               style={{
                 position: 'absolute',
-                bottom: 52,
+                bottom: 'calc(var(--bottom-inset) + 56px)',
                 right: 12,
                 zIndex: 55,
                 padding: '6px 10px',

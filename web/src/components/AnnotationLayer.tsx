@@ -1,3 +1,4 @@
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type {
@@ -19,6 +20,7 @@ import {
   AnnotateIcon,
   CameraIcon,
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   CompareIcon,
   EyeIcon,
@@ -34,40 +36,31 @@ const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/
 export const ANNOTATE_SHORTCUT = isMacPlatform ? '⌘.' : 'Ctrl+.';
 
 interface AnnotateToggleProps {
-  active: boolean;
   onToggle: () => void;
 }
 
-export function AnnotateToggle({ active, onToggle }: AnnotateToggleProps) {
+export function AnnotateToggle({ onToggle }: AnnotateToggleProps) {
   return (
-    <Tooltip.Provider delayDuration={250}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <button
-            type="button"
-            className="caliper-annotate-toggle"
-            data-active={active ? 'true' : undefined}
-            aria-pressed={active}
-            aria-label="Annotate"
-            onMouseDown={(ev) => ev.preventDefault()}
-            onClick={onToggle}
-          >
-            <AnnotateIcon size={16} />
-            <span>Annotate</span>
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="caliper-tooltip" side="bottom" align="end" sideOffset={8}>
-            <span>
-              {active
-                ? 'Click an object to annotate, or drag to select a region. Scroll to zoom or hold Space to orbit.'
-                : 'Annotate this model'}
-            </span>
-            {!active ? <kbd className="caliper-kbd">{ANNOTATE_SHORTCUT}</kbd> : null}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button
+          type="button"
+          className="caliper-annotate-toggle"
+          aria-label="Annotate this model"
+          aria-keyshortcuts={isMacPlatform ? 'Meta+.' : 'Control+.'}
+          onMouseDown={(ev) => ev.preventDefault()}
+          onClick={onToggle}
+        >
+          <AnnotateIcon size={16} />
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="caliper-tooltip" side="left" sideOffset={8}>
+          <span>Annotate this model</span>
+          <kbd className="caliper-kbd">{ANNOTATE_SHORTCUT}</kbd>
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   );
 }
 
@@ -81,17 +74,7 @@ export interface InitialDraftSeed {
   viewSignature: string;
 }
 
-interface DraftAnnotation {
-  key: number;
-  id?: number;
-  rect: ScreenRect;
-  pin: { x: number; y: number };
-  comment: string;
-  element: boolean;
-  target: AnnotationTarget;
-  camera: CameraSnapshot;
-  viewSignature: string;
-}
+type DraftAnnotation = Omit<AnnotationItem, 'id'> & { key: number; id?: number };
 
 type Phase =
   | { kind: 'idle' }
@@ -162,6 +145,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
     onClearChatDraft,
   } = props;
 
+  const composerRef = useRef<HTMLFormElement>(null);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const onClearHoverRef = useRef(onClearHover);
@@ -183,7 +167,21 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+  const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const [barOffset, setBarOffset] = useState({ x: 0, y: 0 });
+
+  useLayoutEffect(() => {
+    const area = layerRef.current;
+    if (!active || !area) return;
+    const resize = () => {
+      setBounds({ width: area.clientWidth, height: area.clientHeight });
+      setBarOffset({ x: 0, y: 0 });
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [active]);
 
   const sceneState = byScene.get(sceneKey) ?? EMPTY_SCENE;
   const annotations = sceneState.items;
@@ -245,7 +243,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
     if (!active) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
-      if (target?.closest('input, textarea, [contenteditable="true"]')) return;
+      if (target?.closest('input, textarea, [contenteditable="true"], [role="menu"]')) return;
       if (ev.code === 'Space' && !target?.closest('button, [role="button"]')) {
         ev.preventDefault();
         setSpaceHeld(true);
@@ -281,6 +279,9 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
     onAnnotatedPartsChangeRef.current([]);
   }, []);
 
+  const isDetached = useCallback((item: AnnotationItem | DraftAnnotation) => (
+    Boolean(item.viewSignature && viewSignature && item.viewSignature !== viewSignature)
+  ), [viewSignature]);
   const suspended = originalHeld || spaceHeld;
 
   useEffect(() => {
@@ -289,26 +290,32 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
       return;
     }
     const ids = new Set<string>();
-    if (draft?.element && draft.target.partId && (!draft.viewSignature || !viewSignature || draft.viewSignature === viewSignature)) {
+    if (draft?.element && draft.target.partId && !isDetached(draft)) {
       ids.add(draft.target.partId);
     }
     for (const ann of annotations) {
-      if (ann.element && ann.target.partId && (!ann.viewSignature || !viewSignature || ann.viewSignature === viewSignature)) {
+      if (ann.element && ann.target.partId && !isDetached(ann)) {
         ids.add(ann.target.partId);
       }
     }
     onAnnotatedPartsChangeRef.current(Array.from(ids));
-  }, [active, suspended, markersVisible, draft, annotations, viewSignature]);
+  }, [active, suspended, markersVisible, draft, annotations, isDetached]);
 
   if (!active) return null;
 
-  const bounds = layerRef.current?.getBoundingClientRect() ?? { left: 0, top: 0, width: 640, height: 480 };
   const busy = phase.kind === 'attaching' || phase.kind === 'done';
   const count = annotations.length;
-  const detached = annotations.filter((ann) => ann.viewSignature && viewSignature && ann.viewSignature !== viewSignature);
-  const detachedSet = new Set(detached.map((d) => d.id));
-  const visibleOnCurrentView = annotations.filter((ann) => !detachedSet.has(ann.id));
-  const draftDetached = Boolean(draft && draft.viewSignature && viewSignature && draft.viewSignature !== viewSignature);
+  const draftDetached = draft && isDetached(draft);
+  const currentMarks = () => annotations.flatMap((item, index) =>
+    isDetached(item) ? [] : [{ index: index + 1, rect: item.rect, pin: item.pin, element: item.element }],
+  );
+
+  const editAnnotation = (item: AnnotationItem) => {
+    if (isDetached(item)) onRestoreCamera(item.camera);
+    setMarkersVisible(true);
+    setPreviewVisible(false);
+    setDraft({ ...item, key: ++draftKeyRef.current });
+  };
 
   const commitDraft = (current: DraftAnnotation) => {
     const comment = current.comment.trim().slice(0, 2000);
@@ -352,13 +359,14 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
       return;
     }
     if (ev.button !== 0 || busy || spaceHeld || confirmDiscard || originalHeld) return;
+    setPreviewVisible(false);
     if (draft?.comment.trim()) commitDraft(draft);
     else if (draft) setDraft(null);
     if (annotations.length >= MAX_ANNOTATIONS) {
       setPhase({ kind: 'error', message: 'This view has ' + MAX_ANNOTATIONS + ' annotations. Add them to chat or remove one before adding another.' });
       return;
     }
-    const rect = layerRef.current?.getBoundingClientRect();
+    const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect) return;
     const lx = ev.clientX - rect.left;
     const ly = ev.clientY - rect.top;
@@ -369,7 +377,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
   };
 
   const handleSurfacePointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    const rect = layerRef.current?.getBoundingClientRect();
+    const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect) return;
     if (drag) {
       setDrag({ ...drag, x1: ev.clientX - rect.left, y1: ev.clientY - rect.top });
@@ -388,7 +396,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
 
   const handleSurfacePointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!drag) return;
-    const rect = layerRef.current?.getBoundingClientRect();
+    const rect = surfaceRef.current?.getBoundingClientRect();
     setDrag(null);
     if (!rect) return;
     const lx = Math.max(4, Math.min(rect.width - 4, ev.clientX - rect.left));
@@ -430,13 +438,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
   };
 
   const handleTakeScreenshot = () => {
-    const marks = visibleOnCurrentView.map((ann) => ({
-      index: annotations.indexOf(ann) + 1,
-      rect: ann.rect,
-      pin: ann.pin,
-      element: ann.element,
-    }));
-    const img = onCaptureScreenshot(marks);
+    const img = onCaptureScreenshot(currentMarks());
     if (!img) {
       setPhase({ kind: 'error', message: 'This view does not support screenshots.' });
       return;
@@ -454,14 +456,9 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
       if (mode === 'with-image' && canAttachToChat && canAttachImage) {
         if (snapshot) {
           img = snapshot;
-        } else if (visibleOnCurrentView.length > 0) {
-          const marks = visibleOnCurrentView.map((ann) => ({
-            index: annotations.indexOf(ann) + 1,
-            rect: ann.rect,
-            pin: ann.pin,
-            element: ann.element,
-          }));
-          img = onCaptureScreenshot(marks);
+        } else {
+          const marks = currentMarks();
+          if (marks.length) img = onCaptureScreenshot(marks);
         }
       }
       const batch = buildAnnotationBatch(documentTitle, annotations, img, viewSignature);
@@ -493,10 +490,9 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
   };
 
   const moveBar = (x: number, y: number, barEl: HTMLElement | null) => {
-    const area = layerRef.current;
-    const maxX = Math.max(0, ((area?.clientWidth ?? 0) - (barEl?.clientWidth ?? 0)) / 2 - 8);
-    const minY = -Math.max(0, (area?.clientHeight ?? 0) - 68);
-    setBarOffset({ x: Math.min(maxX, Math.max(-maxX, x)), y: Math.min(12, Math.max(minY, y)) });
+    const maxX = Math.max(0, (bounds.width - (barEl?.clientWidth ?? 0)) / 2 - 8);
+    const minY = -Math.max(0, bounds.height - (barEl?.clientHeight ?? 0) - 72);
+    setBarOffset({ x: Math.min(maxX, Math.max(-maxX, x)), y: Math.min(8, Math.max(minY, y)) });
   };
 
   const startBarDrag = (ev: ReactPointerEvent<HTMLSpanElement>) => {
@@ -586,7 +582,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
         ) : null}
 
         {!suspended && markersVisible && annotations.map((ann, idx) => {
-          if (draft?.id === ann.id || detachedSet.has(ann.id)) return null;
+          if (draft?.id === ann.id || isDetached(ann)) return null;
           return (
             <div key={ann.id}>
               {!ann.element ? (
@@ -604,17 +600,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
                     style={{ left: ann.pin.x, top: ann.pin.y }}
                     aria-label={'Edit annotation ' + (idx + 1) + ': ' + ann.comment}
                     disabled={busy || Boolean(draft)}
-                    onClick={() => setDraft({
-                      key: ++draftKeyRef.current,
-                      id: ann.id,
-                      rect: ann.rect,
-                      pin: ann.pin,
-                      comment: ann.comment,
-                      element: ann.element,
-                      target: ann.target,
-                      camera: ann.camera,
-                      viewSignature: ann.viewSignature,
-                    })}
+                    onClick={() => editAnnotation(ann)}
                   >
                     {idx + 1}
                   </button>
@@ -662,13 +648,14 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
               </>
             ) : null}
             <form
+              ref={composerRef}
+              key={draft.key}
               className="caliper-ann-composer"
-              style={draftDetached
-                ? { left: '50%', bottom: 112, transform: 'translateX(-50%)' }
-                : {
-                    left: Math.max(8, Math.min(composerLeft, bounds.width - COMPOSER_WIDTH - 8)),
-                    top: Math.min(Math.max(8, draft.pin.y - 20), Math.max(8, bounds.height - 56)),
-                  }}
+              style={{
+                left: draftDetached ? '50%' : Math.max(8, Math.min(composerLeft, bounds.width - COMPOSER_WIDTH - 8)),
+                translate: draftDetached ? '-50%' : undefined,
+                top: Math.max(8, Math.min(draftDetached ? bounds.height : draft.pin.y - 20, bounds.height - 108)),
+              }}
               onSubmit={(ev) => {
                 ev.preventDefault();
                 if (!busy) commitDraft(draft);
@@ -678,7 +665,8 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
                 autoFocus
                 value={draft.comment}
                 maxLength={2000}
-                placeholder="Describe a change or ask a question"
+                placeholder="Add a comment…"
+                autoComplete="off"
                 aria-label="Annotation comment"
                 onChange={(ev) => setDraft({ ...draft, comment: ev.target.value })}
                 onKeyDown={(ev) => {
@@ -711,7 +699,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
           </>
         ) : null}
 
-        {snapshot && previewVisible && !suspended ? (
+        {snapshot && previewVisible && !draft && !suspended ? (
           <figure className="caliper-ann-preview">
             <img src={'data:' + snapshot.mimeType + ';base64,' + snapshot.data} alt="Annotated viewport preview" />
             <figcaption>Screenshot attached</figcaption>
@@ -734,49 +722,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
             </div>
           ) : null}
 
-          {!suspended && markersVisible && detached.length > 0 && !draft ? (
-            <div className="caliper-ann-detached">
-              <span>Other views</span>
-              {detached.map((ann) => {
-                const number = annotations.indexOf(ann) + 1;
-                return (
-                  <Tooltip.Root key={ann.id}>
-                    <Tooltip.Trigger asChild>
-                      <button
-                        type="button"
-                        className="caliper-ann-tool"
-                        aria-label={'Return to view for annotation ' + number + ': ' + ann.comment}
-                        disabled={busy}
-                        onClick={() => {
-                          onRestoreCamera(ann.camera);
-                          setDraft({
-                            key: ++draftKeyRef.current,
-                            id: ann.id,
-                            rect: ann.rect,
-                            pin: ann.pin,
-                            comment: ann.comment,
-                            element: ann.element,
-                            target: ann.target,
-                            camera: ann.camera,
-                            viewSignature: ann.viewSignature,
-                          });
-                        }}
-                      >
-                        {number}
-                      </button>
-                    </Tooltip.Trigger>
-                    <Tooltip.Portal>
-                      <Tooltip.Content className="caliper-tooltip" side="top" sideOffset={6}>
-                        <span>{ann.comment}</span>
-                      </Tooltip.Content>
-                    </Tooltip.Portal>
-                  </Tooltip.Root>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {!suspended && draftCount > 0 && phase.kind !== 'done' ? (
+          {!suspended && !draft && draftCount > 0 && phase.kind !== 'done' ? (
             <button
               type="button"
               className="caliper-ann-in-draft"
@@ -792,15 +738,16 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
               <CloseIcon size={13} />
             </button>
           ) : null}
+        </div>
 
-          {!suspended ? (
-            <div className="caliper-ann-granularity" role="radiogroup" aria-label="Select in 3D model">
+        {!suspended && !draft && !confirmDiscard && phase.kind !== 'done' ? (
+          <div className="caliper-ann-header">
+            <div className="caliper-ann-granularity" role="group" aria-label="Select in 3D model">
               {([['object', 'Objects'], ['point', 'Points']] as const).map(([val, lbl]) => (
                 <button
                   key={val}
                   type="button"
-                  role="radio"
-                  aria-checked={granularity === val}
+                  aria-pressed={granularity === val}
                   disabled={busy}
                   onClick={() => setGranularity(val)}
                 >
@@ -808,18 +755,51 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
                 </button>
               ))}
             </div>
-          ) : null}
-        </div>
+            {count > 0 ? (
+              <DropdownMenu.Root modal={false}>
+                <DropdownMenu.Trigger asChild>
+                  <button type="button" className="caliper-ann-count tabular" disabled={busy}>
+                    {count} {count === 1 ? 'comment' : 'comments'}
+                    <ChevronDownIcon size={12} />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content
+                  className="caliper-menu-content caliper-ann-list"
+                  aria-label="Comments"
+                  sideOffset={8}
+                  align="end"
+                  collisionBoundary={layerRef.current}
+                  collisionPadding={10}
+                  onCloseAutoFocus={(ev) => {
+                    if (composerRef.current) ev.preventDefault();
+                  }}
+                >
+                  {annotations.map((item, index) => (
+                    <DropdownMenu.Item
+                      key={item.id}
+                      className="caliper-menu-item"
+                      onSelect={() => editAnnotation(item)}
+                    >
+                      <span className="caliper-ann-number tabular">{index + 1}</span>
+                      <span className="caliper-tab-label">{item.comment}</span>
+                      {isDetached(item) ? <CameraIcon size={14} aria-label="Other view" /> : null}
+                    </DropdownMenu.Item>
+                  ))}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            ) : null}
+          </div>
+        ) : null}
 
         <div
           className="caliper-ann-bar"
           role="toolbar"
           aria-label="Annotations"
-          style={{ transform: 'translate(calc(-50% + ' + barOffset.x + 'px), ' + barOffset.y + 'px)' }}
+          style={draft || confirmDiscard ? undefined : { translate: 'calc(-50% + ' + barOffset.x + 'px) ' + barOffset.y + 'px' }}
         >
           {confirmDiscard ? (
             <>
-              <span className="caliper-ann-bar-label">Discard annotations for this view?</span>
+              <span className="caliper-ann-bar-label">Discard comments?</span>
               <button type="button" className="caliper-ann-cancel" autoFocus onClick={() => setConfirmDiscard(false)}>Cancel</button>
               <button type="button" className="caliper-ann-send" onClick={handleDiscard}>Discard</button>
             </>
@@ -830,10 +810,11 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
               <span
                 className="caliper-ann-grip"
                 role="button"
-                tabIndex={0}
+                aria-disabled={Boolean(draft)}
+                tabIndex={draft ? -1 : 0}
                 aria-label="Move toolbar"
                 title="Drag or use arrow keys to move. Press Home to reset."
-                onPointerDown={startBarDrag}
+                onPointerDown={draft ? undefined : startBarDrag}
                 onKeyDown={(ev) => {
                   if (ev.key === 'Home') setBarOffset({ x: 0, y: 0 });
                   else if (ev.key.startsWith('Arrow')) {
@@ -845,7 +826,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
                 }}
               />
               <span className="caliper-ann-bar-label tabular" aria-live="polite" data-error={phase.kind === 'error' ? 'true' : undefined}>
-                {spaceHeld ? 'Paused' : phase.kind === 'attaching' ? 'Adding…' : 'Annotating · ' + count}
+                {spaceHeld ? 'Paused' : phase.kind === 'attaching' ? 'Adding…' : 'Annotating'}
               </span>
               <span className="caliper-ann-divider" aria-hidden="true" />
               <Tooltip.Root>
@@ -882,7 +863,7 @@ export function AnnotationLayer(props: AnnotationLayerProps) {
                     className="caliper-ann-tool"
                     aria-label="Toggle screenshot preview"
                     aria-pressed={previewVisible}
-                    disabled={!snapshot || busy}
+                    disabled={!snapshot || busy || Boolean(draft)}
                     onClick={() => setPreviewVisible((v) => !v)}
                   >
                     <ImageIcon size={16} />
