@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/caliper-formats",
+    "crates/caliper-macos",
+    "crates/caliper-session",
+    "crates/caliper-mcp",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/SergeiNikolenko/Caliper"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_lossless = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+similar_names = "allow"
+
+[workspace.dependencies]
+base64 = "0.22"
+bytes = "1.11"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+crc32fast = "1.5"
+csv = "1.4"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+getrandom = "0.3"
+hex = "0.4"
+http = "1.4"
+http-body-util = "0.1"
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server"] }
+memchr = "2.8"
+parking_lot = "0.12"
+percent-encoding = "2.3"
+quick-xml = "0.42"
+regex = "1.13"
+rustc-hash = "2.1"
+rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "net", "process"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = { version = "0.10", features = ["asm"] }
+subtle = "2.6"
+tokio = { version = "1.55", default-features = false, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
+uuid = { version = "1.30", default-features = false, features = ["std", "v4", "rng-getrandom"] }
+zip = { version = "2.6", default-features = false, features = ["deflate-flate2", "flate2"] }
+zstd = { version = "0.13", default-features = false }
+
+caliper-formats = { path = "crates/caliper-formats" }
+caliper-macos = { path = "crates/caliper-macos" }
+caliper-session = { path = "crates/caliper-session" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

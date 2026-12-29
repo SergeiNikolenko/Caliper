@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,34 +33,6 @@ const RHINO_MODIFICATION_NOTICE = `/*!
  *     craftEmvalAllocator with closure-based dispatch for strict CSP compliance.
  */\n`;
 
-const GO_STDLIB_LICENSE = `Copyright 2009 The Go Authors.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google LLC nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`;
-
 const DRACO_UPSTREAM_LICENSE = "                                 Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"[]\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Copyright [yyyy] [name of copyright owner]\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.\n\n--------------------------------------------------------------------------------\nFiles: docs/assets/js/ASCIIMathML.js\n\nCopyright (c) 2014 Peter Jipsen and other ASCIIMathML.js contributors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.\n\n--------------------------------------------------------------------------------\nFiles: docs/assets/css/pygments/*\n\nThis is free and unencumbered software released into the public domain.\n\nAnyone is free to copy, modify, publish, use, compile, sell, or\ndistribute this software, either in source code form or as a compiled\nbinary, for any purpose, commercial or non-commercial, and by any\nmeans.\n\nIn jurisdictions that recognize copyright laws, the author or authors\nof this software dedicate any and all copyright interest in the\nsoftware to the public domain. We make this dedication for the benefit\nof the public at large and to the detriment of our heirs and\nsuccessors. We intend this dedication to be an overt act of\nrelinquishment in perpetuity of all present and future rights to this\nsoftware under copyright law.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\nEXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.\nIN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR\nOTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,\nARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR\nOTHER DEALINGS IN THE SOFTWARE.\n\nFor more information, please refer to <http://unlicense.org>\n";
 
 const RHINO3DM_MIT_LICENSE = "MIT License\n\nCopyright (c) 2023 Robert McNeel & Associates\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n";
@@ -86,35 +58,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.`;
-
-const KLAUSPOST_BSD3_FALLBACK = `Copyright (c) 2012 The Go Authors. All rights reserved.
-Copyright (c) 2019 Klaus Post. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google Inc. nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`;
 
 export function rewriteRhino3dmForCsp(code) {
   const namedTarget = 'function createNamedFunction(name,body){name=makeLegalFunctionName(name);return new Function("body","return function "+name+"() {\\n"+\'    "use strict";\'+"    return body.apply(this, arguments);\\n"+"};\\n")(body)}';
@@ -216,35 +159,207 @@ async function readPackageLicense(nodeModulesDir, pkgName) {
   };
 }
 
-async function readKlauspostLicense(root) {
-  try {
-    const modDir = execFileSync('go', ['list', '-m', '-f', '{{.Dir}}', 'github.com/klauspost/compress'], {
-      cwd: root,
-      encoding: 'utf8',
-    }).trim();
-    if (modDir && existsSync(path.join(modDir, 'LICENSE'))) {
-      return (await readFile(path.join(modDir, 'LICENSE'), 'utf8')).trim();
-    }
-  } catch {}
-  return KLAUSPOST_BSD3_FALLBACK;
+function readRustVersion() {
+  const v = execFileSync('rustc', ['--version'], { encoding: 'utf8' }).trim();
+  if (!v) {
+    throw new Error('rustc --version returned empty output.');
+  }
+  return v;
 }
 
-async function readGoStdlibLicense() {
-  try {
-    const goroot = execFileSync('go', ['env', 'GOROOT'], { encoding: 'utf8' }).trim();
-    for (const cand of [path.join(goroot, 'LICENSE'), path.join(goroot, '..', 'LICENSE')]) {
-      if (existsSync(cand)) return (await readFile(cand, 'utf8')).trim();
-    }
-  } catch {}
-  return GO_STDLIB_LICENSE;
+function readRustStdlibLicense() {
+  const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim();
+  if (!sysroot) {
+    throw new Error('rustc --print sysroot returned empty output.');
+  }
+  const licDir = path.join(sysroot, 'share', 'doc', 'rust', 'licenses');
+  const mitPath = path.join(licDir, 'MIT.txt');
+  const apachePath = path.join(licDir, 'Apache-2.0.txt');
+  if (!existsSync(mitPath) || !existsSync(apachePath)) {
+    throw new Error('Missing Rust Standard Library license files under ' + licDir);
+  }
+  const mit = readFileSync(mitPath, 'utf8')
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .replace('<year> <copyright holders>', 'The Rust Project Developers');
+  const apache = readFileSync(apachePath, 'utf8').replace(/\r\n/g, '\n').trim();
+  if (!mit.includes('THE SOFTWARE IS PROVIDED "AS IS"') || !apache.includes('Apache License')) {
+    throw new Error('Rust Standard Library license texts appear truncated or invalid.');
+  }
+  return [
+    'Rust is primarily distributed under the terms of both the MIT license and the',
+    'Apache License (Version 2.0).',
+    '',
+    'Copyright (c) The Rust Project Developers.',
+    '',
+    '--- MIT License ---',
+    '',
+    mit,
+    '',
+    '--- Apache License, Version 2.0 ---',
+    '',
+    apache,
+  ].join('\n');
 }
 
-function readGoVersion() {
-  try {
-    const v = execFileSync('go', ['env', 'GOVERSION'], { encoding: 'utf8' }).trim();
-    if (v) return v;
-  } catch {}
-  return 'Go 1.25+';
+const SKIP_LICENSE_WALK_DIRS = new Set(['tests', 'test', 'benches', 'examples', '.git', 'target']);
+const LICENSE_FILE_PATTERN = /^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT|UNLICENSE|PATENTS)/i;
+const REQUIRED_RUST_CRATE_LICENSES = {
+  'zstd-sys': ['LICENSE', 'LICENSE.BSD-2-Clause', 'LICENSE.BSD-3-Clause', 'zstd/LICENSE'],
+  'regex-syntax': ['LICENSE-APACHE', 'LICENSE-MIT', 'src/unicode_tables/LICENSE-UNICODE'],
+  'unicode-ident': ['LICENSE-APACHE', 'LICENSE-MIT', 'LICENSE-UNICODE'],
+  rustix: ['COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-Apache-2.0_WITH_LLVM-exception', 'LICENSE-MIT'],
+  'linux-raw-sys': ['COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-Apache-2.0_WITH_LLVM-exception', 'LICENSE-MIT'],
+  adler2: ['LICENSE-0BSD', 'LICENSE-APACHE', 'LICENSE-MIT'],
+  miniz_oxide: ['LICENSE', 'LICENSE-APACHE.md', 'LICENSE-MIT.md', 'LICENSE-ZLIB.md'],
+  ryu: ['LICENSE-APACHE', 'LICENSE-BOOST'],
+  'aho-corasick': ['COPYING', 'LICENSE-MIT', 'UNLICENSE'],
+  csv: ['COPYING', 'LICENSE-MIT', 'UNLICENSE'],
+  'csv-core': ['COPYING', 'LICENSE-MIT', 'UNLICENSE'],
+  memchr: ['COPYING', 'LICENSE-MIT', 'UNLICENSE'],
+};
+
+function collectCrateLicensePaths(pkgDir, licenseFileField) {
+  const relPaths = new Set();
+  if (licenseFileField) {
+    const explicit = path.resolve(pkgDir, licenseFileField);
+    if (existsSync(explicit) && statSync(explicit).isFile()) {
+      relPaths.add(path.relative(pkgDir, explicit).split(path.sep).join('/'));
+    }
+  }
+  function walk(dir) {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (!SKIP_LICENSE_WALK_DIRS.has(ent.name)) {
+          walk(full);
+        }
+      } else if (ent.isFile() && LICENSE_FILE_PATTERN.test(ent.name)) {
+        relPaths.add(path.relative(pkgDir, full).split(path.sep).join('/'));
+      }
+    }
+  }
+  walk(pkgDir);
+  return Array.from(relPaths).sort((a, b) => {
+    const da = a.split('/').length;
+    const db = b.split('/').length;
+    if (da !== db) return da - db;
+    return a.localeCompare(b);
+  });
+}
+
+async function readRustCrateLicenses(root) {
+  const hostTriple = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host:\s+(\S+)/m)?.[1];
+  if (!hostTriple) {
+    throw new Error('Could not determine host target triple from rustc -vV.');
+  }
+  const triples = Array.from(new Set([
+    hostTriple,
+    'aarch64-apple-darwin',
+    'x86_64-apple-darwin',
+    'x86_64-unknown-linux-musl',
+    'aarch64-unknown-linux-musl',
+  ]));
+  const workspaceIds = new Set();
+  const packages = [];
+  for (const triple of triples) {
+    const raw = execFileSync(
+      'cargo',
+      ['metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', triple],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        maxBuffer: 32 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    const meta = JSON.parse(raw);
+    for (const id of meta.workspace_members || []) workspaceIds.add(id);
+    for (const pkg of meta.packages || []) packages.push(pkg);
+  }
+  if (packages.length === 0) {
+    throw new Error('cargo metadata returned zero packages.');
+  }
+
+  const out = [];
+  const seen = new Set();
+  for (const pkg of packages) {
+    if (workspaceIds.has(pkg.id)) continue;
+    const key = pkg.name + '@' + pkg.version;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const pkgDir = pkg.manifest_path ? path.dirname(pkg.manifest_path) : '';
+    if (!pkgDir || !existsSync(pkgDir)) {
+      throw new Error('Missing crate source directory for ' + key + ': ' + pkgDir);
+    }
+    const relFiles = collectCrateLicensePaths(pkgDir, pkg.license_file);
+    const declLicense = String(pkg.license || '');
+    const allowsGpl = /\bGPL\b/i.test(declLicense);
+
+    const sections = [];
+    const seenBodies = new Set();
+    const copyrightLines = [];
+    for (const rel of relFiles) {
+      const fp = path.join(pkgDir, rel);
+      const body = (await readFile(fp, 'utf8')).replace(/\r\n/g, '\n').trim();
+      if (!body) continue;
+      if (rel.includes('/') && /(^|\/)COPYING$/i.test(rel) && !allowsGpl && /GNU GENERAL PUBLIC LICENSE/i.test(body)) {
+        continue;
+      }
+      if (seenBodies.has(body)) continue;
+      seenBodies.add(body);
+      sections.push({ rel, body });
+      for (const line of body.split('\n')) {
+        const trimmed = line.trim();
+        if (/^copyright\s+(?:\(c\)|©|\d{4})/i.test(trimmed) && !/^copyright\s+(?:notice|owner|holder|license|law|and\s+permission)\b/i.test(trimmed) && !copyrightLines.includes(trimmed)) {
+          copyrightLines.push(trimmed);
+          break;
+        }
+      }
+    }
+    if (sections.length === 0) {
+      throw new Error('No verbatim license files found for Rust crate ' + key + ' under ' + pkgDir);
+    }
+    if (pkg.license_file) {
+      const explicitRel = path.relative(pkgDir, path.resolve(pkgDir, pkg.license_file)).split(path.sep).join('/');
+      if (!relFiles.includes(explicitRel) || !sections.some((s) => s.rel === explicitRel && s.body.length > 0)) {
+        throw new Error('Rust crate ' + key + ' is missing declared license_file: ' + explicitRel);
+      }
+    }
+    const requiredPaths = REQUIRED_RUST_CRATE_LICENSES[pkg.name] || [];
+    for (const reqRel of requiredPaths) {
+      if (!relFiles.includes(reqRel) || !sections.some((s) => s.rel === reqRel && s.body.length > 0)) {
+        throw new Error('Rust crate ' + key + ' is missing required nonempty license file: ' + reqRel);
+      }
+    }
+    const licenseText = sections.length === 1
+      ? sections[0].body
+      : sections.map((s) => '--- ' + s.rel + ' ---\n\n' + s.body).join('\n\n');
+
+    if (/Unicode/i.test(declLicense) && !sections.some((s) => /UNICODE/i.test(s.rel) || /Unicode, Inc/i.test(s.body))) {
+      throw new Error('Rust crate ' + key + ' declares ' + declLicense + ' but Unicode license text was not collected.');
+    }
+    if (pkg.name === 'zstd-sys' && !sections.some((s) => s.rel === 'zstd/LICENSE' && /Meta Platforms/i.test(s.body))) {
+      throw new Error('Rust crate ' + key + ' is missing bundled Zstandard C notice (zstd/LICENSE).');
+    }
+
+    const copyright = copyrightLines.slice(0, 3).join('; ')
+      || (pkg.authors || []).join(', ')
+      || pkg.repository
+      || '';
+    out.push({
+      name: 'rust:' + pkg.name,
+      version: pkg.version,
+      license: pkg.license || 'See BUNDLED_LICENSES.txt',
+      repository: pkg.repository || '',
+      copyright,
+      licenseText,
+    });
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  return out;
 }
 
 function sanitizeHtmlComment(text) {
@@ -347,11 +462,11 @@ if (isMain) {
     if (rec) records.push(rec);
   }
 
-  const klauspostLicenseText = await readKlauspostLicense(root);
   const dracoLicenseText = DRACO_UPSTREAM_LICENSE;
   const occtLicenseText = (await readFile(occtLicenseSrc, 'utf8')).replace(/\r\n/g, '\n').replace(/\n+$/, '');
-  const goStdlibLicenseText = await readGoStdlibLicense();
-  const goVersion = readGoVersion();
+  const rustVersion = readRustVersion();
+  const rustStdlibLicense = readRustStdlibLicense();
+  const rustCrateRecords = await readRustCrateLicenses(root);
   const threePkg = JSON.parse(await readFile(path.join(nodeModulesDir, 'three', 'package.json'), 'utf8'));
 
   const extraRecords = [
@@ -364,20 +479,12 @@ if (isMain) {
       licenseText: occtLicenseText,
     },
     {
-      name: 'Go Standard Library',
-      version: goVersion,
-      license: 'BSD-3-Clause',
-      repository: 'https://go.dev',
-      copyright: 'Copyright 2009 The Go Authors.',
-      licenseText: goStdlibLicenseText,
-    },
-    {
-      name: 'github.com/klauspost/compress (zstd)',
-      version: 'v1.21.0',
-      license: 'BSD-3-Clause (zstd; Apache-2.0 applies to gzhttp/* only)',
-      repository: 'https://github.com/klauspost/compress',
-      copyright: 'Copyright (c) 2012 The Go Authors; Copyright (c) 2019 Klaus Post.',
-      licenseText: klauspostLicenseText,
+      name: 'Rust Standard Library',
+      version: rustVersion,
+      license: 'MIT OR Apache-2.0',
+      repository: 'https://www.rust-lang.org',
+      copyright: 'Copyright (c) The Rust Project Developers.',
+      licenseText: rustStdlibLicense,
     },
     {
       name: 'Google Draco (glTF WASM decoder)',
@@ -405,7 +512,7 @@ if (isMain) {
     },
   ];
 
-  const allRecords = [...records, ...extraRecords];
+  const allRecords = [...records, ...extraRecords, ...rustCrateRecords];
 
   const bundledLicensesTxt = [
     'Caliper — Verbatim Third-Party Open-Source Licenses',
@@ -425,7 +532,7 @@ if (isMain) {
   const noticesMd = [
     '# Third-Party Notices',
     '',
-    'Caliper bundles and loads third-party open-source components under their respective licenses. Complete verbatim copyright notices and license texts for every Go, WebAssembly, and JavaScript component are shipped in [THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt](THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt) and in individual license files under `THIRD_PARTY_NOTICES/`.',
+    'Caliper bundles and loads third-party open-source components under their respective licenses. Complete verbatim copyright notices and license texts for every Rust, WebAssembly, and JavaScript component are shipped in [THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt](THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt) and in individual license files under `THIRD_PARTY_NOTICES/`.',
     '',
     '## OpenCASCADE / occt-import-js (LGPL-2.1)',
     '',
@@ -444,15 +551,14 @@ if (isMain) {
     '  - Unmodified `assets/wasm/occt-import-js.wasm`: `' + sha256Hex(occtWasmBytes) + '`',
     '- **Rebuild and replacement instructions (LGPL-2.1 Sections 4 and 6):** `assets/wasm/occt-import-js.js` and `assets/wasm/occt-import-js.wasm` are kept as separate files loaded dynamically in a Web Worker. To rebuild or replace them, install `occt-import-js@' + occtPkg.version + '` (or build from upstream OCCT + Emscripten source), run `node THIRD_PARTY_NOTICES/occt-import-js-csp-rewrite.mjs --input <upstream/occt-import-js.js> --output assets/wasm/occt-import-js.js`, and copy `occt-import-js.wasm` alongside it under `assets/wasm/`.',
     '',
-    '## Additional Dynamically Loaded WASM & Go Libraries',
+    '## Additional Dynamically Loaded WASM & Rust Libraries',
     '',
-    '- **Go Standard Library:** BSD-3-Clause ([THIRD_PARTY_NOTICES/go-stdlib-BSD-3-Clause.txt](THIRD_PARTY_NOTICES/go-stdlib-BSD-3-Clause.txt)).',
-    '- **klauspost/compress (`zstd` Go decoder):** BSD-3-Clause for `zstd` (Go Authors / Klaus Post); Apache-2.0 applies only to `gzhttp/*` ([THIRD_PARTY_NOTICES/klauspost-compress-LICENSE.txt](THIRD_PARTY_NOTICES/klauspost-compress-LICENSE.txt), https://github.com/klauspost/compress).',
+    '- **Rust Standard Library & Backend Crates:** MIT / Apache-2.0 / BSD-3-Clause / BSD-2-Clause / Unicode-3.0 (including `zstd`/`zstd-sys`, `tokio`, `serde`, `rustix`, `zip`, `flate2`, `quick-xml`, `sha2`; see [THIRD_PARTY_NOTICES/rust-stdlib-MIT-Apache-2.0.txt](THIRD_PARTY_NOTICES/rust-stdlib-MIT-Apache-2.0.txt) and [THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt](THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt)).',
     '- **Google Draco (`assets/wasm/draco/`):** Apache-2.0 ([THIRD_PARTY_NOTICES/draco-Apache-2.0.txt](THIRD_PARTY_NOTICES/draco-Apache-2.0.txt), https://github.com/google/draco), `draco_decoder.wasm` SHA-256 `' + sha256Hex(dracoWasmBytes) + '`.',
     '- **rhino3dm (`assets/wasm/rhino3dm/`):** MIT License (Robert McNeel & Associates, [THIRD_PARTY_NOTICES/rhino3dm-MIT.txt](THIRD_PARTY_NOTICES/rhino3dm-MIT.txt), https://github.com/mcneel/rhino3dm). `rhino3dm.js` is patched for strict CSP on ' + OCCT_MODIFICATION_DATE + ' (`node THIRD_PARTY_NOTICES/occt-import-js-csp-rewrite.mjs --rhino --input <upstream/rhino3dm.js> --output assets/wasm/rhino3dm/rhino3dm.js`); upstream JS SHA-256 `' + sha256Hex(rawRhinoJs) + '`, modified JS SHA-256 `' + sha256Hex(rewrittenRhinoJs) + '`, unmodified WASM SHA-256 `' + sha256Hex(rhinoWasmBytes) + '`.',
     '- **meshoptimizer (`meshopt_decoder`):** MIT License (Copyright 2016-2024 Arseny Kapoulkine, [THIRD_PARTY_NOTICES/meshoptimizer-MIT.txt](THIRD_PARTY_NOTICES/meshoptimizer-MIT.txt), https://github.com/zeux/meshoptimizer).',
     '',
-    '## Bundled JavaScript Dependencies',
+    '## Bundled Dependencies (JavaScript, WebAssembly, and Rust)',
     '',
     'Complete verbatim copyright notices and license texts for all bundled packages are included in [THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt](THIRD_PARTY_NOTICES/BUNDLED_LICENSES.txt) and embedded inside the packaged `assets/workspace.html` header comment.',
     '',
@@ -465,8 +571,7 @@ if (isMain) {
   for (const dir of [rootNoticesDir, pluginNoticesDir]) {
     await copyFile(occtLicenseSrc, path.join(dir, 'occt-import-js-LGPL-2.1.md'));
     await copyFile(fileURLToPath(import.meta.url), path.join(dir, 'occt-import-js-csp-rewrite.mjs'));
-    await writeFile(path.join(dir, 'go-stdlib-BSD-3-Clause.txt'), goStdlibLicenseText + '\n', 'utf8');
-    await writeFile(path.join(dir, 'klauspost-compress-LICENSE.txt'), klauspostLicenseText + '\n', 'utf8');
+    await writeFile(path.join(dir, 'rust-stdlib-MIT-Apache-2.0.txt'), rustStdlibLicense + '\n', 'utf8');
     await writeFile(path.join(dir, 'draco-Apache-2.0.txt'), dracoLicenseText, 'utf8');
     await writeFile(path.join(dir, 'rhino3dm-MIT.txt'), RHINO3DM_MIT_LICENSE, 'utf8');
     await writeFile(path.join(dir, 'meshoptimizer-MIT.txt'), MESHOPTIMIZER_MIT_LICENSE + '\n', 'utf8');

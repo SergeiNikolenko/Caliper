@@ -2,6 +2,7 @@ node_modules/
 web/node_modules/
 web/dist/
 plugin/bin/caliper-mcp
+plugin/bin/local-checksums.txt
 plugin/assets/workspace.html
 plugin/assets/wasm/
 .DS_Store
@@ -9,3 +10,4 @@ plugin/assets/wasm/
 coverage/
 work/
 dist/
+target/

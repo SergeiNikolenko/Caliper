@@ -43,7 +43,7 @@ async function main() {
     if (!st.isDirectory()) return st.mtimeMs;
     let max = st.mtimeMs;
     for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git' || entry.name === '.jj') continue;
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'target' || entry.name === '.git' || entry.name === '.jj') continue;
       const child = newestMtimeMs(path.join(targetPath, entry.name));
       if (child > max) max = child;
     }
@@ -53,12 +53,22 @@ async function main() {
   function isBuildStale() {
     const binPath = path.join(pluginRoot, 'bin/caliper-mcp');
     const htmlPath = path.join(pluginRoot, 'assets/workspace.html');
+    const localChecksumsPath = path.join(pluginRoot, 'bin/local-checksums.txt');
     if (!existsSync(binPath) || !existsSync(htmlPath)) return true;
     const binMtime = statSync(binPath).mtimeMs;
     const htmlMtime = statSync(htmlPath).mtimeMs;
-    const goNewest = Math.max(newestMtimeMs(path.join(repoRoot, 'cmd')), newestMtimeMs(path.join(repoRoot, 'internal')));
+    const rustNewest = Math.max(
+      newestMtimeMs(path.join(repoRoot, 'Cargo.toml')),
+      newestMtimeMs(path.join(repoRoot, 'Cargo.lock')),
+      newestMtimeMs(path.join(repoRoot, 'crates')),
+    );
     const webNewest = newestMtimeMs(path.join(repoRoot, 'web', 'src'));
-    return goNewest > binMtime || webNewest > htmlMtime;
+    if (rustNewest > binMtime || webNewest > htmlMtime) return true;
+    if (existsSync(localChecksumsPath)) {
+      const csMtime = statSync(localChecksumsPath).mtimeMs;
+      if (binMtime > csMtime || htmlMtime > csMtime) return true;
+    }
+    return false;
   }
 
   const missingBefore = requiredFiles.filter((rel) => !existsSync(path.join(pluginRoot, rel)));
@@ -69,14 +79,32 @@ async function main() {
   if (missingAfter.length > 0) {
     throw new Error(`Incomplete Caliper plugin bundle. Missing: ${missingAfter.join(', ')}`);
   }
-  const verCheck = spawnSync(path.join(pluginRoot, 'bin', 'caliper-mcp'), ['--version'], { encoding: 'utf8' });
-  if (verCheck.status !== 0) {
-    throw new Error(`Staged caliper-mcp binary failed self-check: ${(verCheck.stderr || verCheck.stdout || '').trim()}`);
-  }
-
   const manifest = JSON.parse(readFileSync(path.join(pluginRoot, '.codex-plugin', 'plugin.json'), 'utf8'));
   const pluginName = manifest.name;
   const pluginVersion = manifest.version;
+  const expectedVersion = `caliper ${pluginVersion}`;
+  const verCheck = spawnSync(path.join(pluginRoot, 'bin', 'caliper-mcp'), ['--version'], { encoding: 'utf8' });
+  if (verCheck.status !== 0 || verCheck.stdout.trim() !== expectedVersion) {
+    throw new Error(`Staged caliper-mcp binary version mismatch: expected "${expectedVersion}", got status=${verCheck.status} stdout="${(verCheck.stdout || '').trim()}" stderr="${(verCheck.stderr || '').trim()}"`);
+  }
+  const mcpPayload = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'caliper-installer', version: pluginVersion } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+  ].join('\n') + '\n';
+  const launcherCheck = spawnSync(
+    path.join(pluginRoot, 'bin', 'caliper-mcp-launcher'),
+    ['--stdio'],
+    { input: mcpPayload, encoding: 'utf8', timeout: 10000 },
+  );
+  if (launcherCheck.status !== 0) {
+    throw new Error(`Staged caliper-mcp-launcher handshake failed: ${(launcherCheck.stderr || launcherCheck.stdout || '').trim()}`);
+  }
+  const mcpLines = launcherCheck.stdout.trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+  const initResp = mcpLines.find((m) => m.id === 1);
+  const toolsResp = mcpLines.find((m) => m.id === 2);
+  if (initResp?.result?.serverInfo?.version !== pluginVersion || !Array.isArray(toolsResp?.result?.tools) || toolsResp.result.tools.length < 9) {
+    throw new Error(`Staged caliper-mcp-launcher MCP handshake returned unexpected payload: ${launcherCheck.stdout.slice(0, 400)}`);
+  }
   const marketplaceName = 'caliper-local';
   const pluginId = `${pluginName}@${marketplaceName}`;
 
@@ -165,6 +193,14 @@ async function main() {
   const installedManifest = JSON.parse(readFileSync(path.join(installedPath, '.codex-plugin', 'plugin.json'), 'utf8'));
   if (installedManifest.name !== pluginName || installedManifest.version !== pluginVersion) {
     throw new Error(`Installed manifest mismatch at ${installedPath}: expected ${pluginName}@${pluginVersion}, got ${installedManifest.name}@${installedManifest.version}`);
+  }
+  const installedLauncherCheck = spawnSync(
+    path.join(installedPath, 'bin', 'caliper-mcp-launcher'),
+    ['--stdio'],
+    { input: mcpPayload, encoding: 'utf8', timeout: 10000 },
+  );
+  if (installedLauncherCheck.status !== 0) {
+    throw new Error(`Installed caliper-mcp-launcher handshake failed at ${installedPath}: ${(installedLauncherCheck.stderr || installedLauncherCheck.stdout || '').trim()}`);
   }
   verifiedVersion = true;
 

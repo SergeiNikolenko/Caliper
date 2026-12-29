@@ -15,7 +15,7 @@ sha256_file() {
   fi
 }
 
-VERSION="0.1.5"
+VERSION="0.2.0"
 MANIFEST="$PLUGIN_DIR/.codex-plugin/plugin.json"
 if [ -f "$MANIFEST" ]; then
   PARSED_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
@@ -38,7 +38,60 @@ esac
 TARBALL="caliper-v${VERSION}-${OS}-${ARCH}.tar.gz"
 BIN_KEY="bin:${OS}-${ARCH}"
 CHECKSUMS="$SCRIPT_DIR/checksums.txt"
-if [ ! -f "$CHECKSUMS" ]; then
+LOCAL_CHECKSUMS="$SCRIPT_DIR/local-checksums.txt"
+
+verify_tree() {
+  bin_p="$1"
+  assets_p="$2"
+  manifest_p="$3"
+  [ ! -L "$manifest_p" ] && [ -f "$manifest_p" ] || return 1
+  [ ! -L "$bin_p" ] && [ -f "$bin_p" ] && [ -x "$bin_p" ] || return 1
+  [ ! -L "$assets_p" ] && [ -d "$assets_p" ] || return 1
+  [ ! -L "$assets_p/workspace.html" ] && [ -f "$assets_p/workspace.html" ] || return 1
+  want_bin_sha="$(awk -v f="$BIN_KEY" '$2 == f { print $1; exit }' "$manifest_p")"
+  [ -n "$want_bin_sha" ] || return 1
+  [ "$(sha256_file "$bin_p")" = "$want_bin_sha" ] || return 1
+  [ -z "$(find "$assets_p" \( -type l -o \( ! -type f ! -type d \) \) 2>/dev/null)" ] || return 1
+  expected_assets=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *"  asset:"*)
+        expected_assets=$((expected_assets + 1))
+        want_sha="${line%% *}"
+        rel="${line#*  asset:}"
+        case "$rel" in
+          ""|/*|*..*) return 1 ;;
+        esac
+        [ ! -L "$assets_p/$rel" ] && [ -f "$assets_p/$rel" ] || return 1
+        [ "$(sha256_file "$assets_p/$rel")" = "$want_sha" ] || return 1
+        ;;
+    esac
+  done < "$manifest_p"
+  [ "$expected_assets" -gt 0 ] || return 1
+  actual_assets="$(find "$assets_p" -type f | wc -l | tr -d '[:space:]')"
+  [ "$actual_assets" = "$expected_assets" ] || return 1
+  return 0
+}
+
+# Verified local bundled installation (fail-closed if local binary is present but fails integrity check)
+if [ -e "$SCRIPT_DIR/caliper-mcp" ] || [ -L "$SCRIPT_DIR/caliper-mcp" ]; then
+  if [ -L "$LOCAL_CHECKSUMS" ]; then
+    echo "caliper-mcp: refusing symlinked local-checksums.txt" >&2
+    exit 1
+  fi
+  if [ -f "$LOCAL_CHECKSUMS" ]; then
+    LOCAL_MANIFEST="$LOCAL_CHECKSUMS"
+  else
+    LOCAL_MANIFEST="$CHECKSUMS"
+  fi
+  if verify_tree "$SCRIPT_DIR/caliper-mcp" "$PLUGIN_DIR/assets" "$LOCAL_MANIFEST"; then
+    exec "$SCRIPT_DIR/caliper-mcp" --assets-dir "$PLUGIN_DIR/assets" "$@"
+  fi
+  echo "caliper-mcp: local bundled binary or assets failed SHA-256 verification" >&2
+  exit 1
+fi
+
+if [ -L "$CHECKSUMS" ] || [ ! -f "$CHECKSUMS" ]; then
   echo "caliper-mcp: missing checksums.txt; run bash scripts/build-release.sh to build locally" >&2
   exit 1
 fi
@@ -49,40 +102,6 @@ if [ -z "$EXPECTED_SHA" ] || [ -z "$EXPECTED_BIN_SHA" ]; then
   exit 1
 fi
 
-verify_tree() {
-  bin_p="$1"
-  assets_p="$2"
-  [ ! -L "$bin_p" ] && [ -f "$bin_p" ] && [ -x "$bin_p" ] || return 1
-  [ ! -L "$assets_p" ] && [ -d "$assets_p" ] || return 1
-  [ ! -L "$assets_p/workspace.html" ] && [ -f "$assets_p/workspace.html" ] || return 1
-  [ "$(sha256_file "$bin_p")" = "$EXPECTED_BIN_SHA" ] || return 1
-  [ -z "$(find "$assets_p" \( -type l -o \( ! -type f ! -type d \) \) 2>/dev/null)" ] || return 1
-  expected_assets=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      *"  asset:"*)
-        expected_assets=$((expected_assets + 1))
-        want_sha="${line%% *}"
-        rel="${line#*  asset:}"
-        [ ! -L "$assets_p/$rel" ] && [ -f "$assets_p/$rel" ] || return 1
-        [ "$(sha256_file "$assets_p/$rel")" = "$want_sha" ] || return 1
-        ;;
-    esac
-  done < "$CHECKSUMS"
-  actual_assets="$(find "$assets_p" -type f | wc -l | tr -d '[:space:]')"
-  [ "$actual_assets" = "$expected_assets" ] || return 1
-  return 0
-}
-
-# Verified local bundled installation (fail-closed if local binary is present but fails integrity check)
-if [ -e "$SCRIPT_DIR/caliper-mcp" ] || [ -L "$SCRIPT_DIR/caliper-mcp" ]; then
-  if verify_tree "$SCRIPT_DIR/caliper-mcp" "$PLUGIN_DIR/assets"; then
-    exec "$SCRIPT_DIR/caliper-mcp" --assets-dir "$PLUGIN_DIR/assets" "$@"
-  fi
-  echo "caliper-mcp: local bundled binary or assets failed SHA-256 verification" >&2
-  exit 1
-fi
-
 SHORT_SHA="$(printf '%s' "$EXPECTED_SHA" | cut -c1-16)"
 CACHE_PARENT="${XDG_CACHE_HOME:-$HOME/.cache}/caliper"
 CACHE_BASE="$CACHE_PARENT/v${VERSION}-${OS}-${ARCH}-${SHORT_SHA}"
@@ -90,7 +109,7 @@ CACHED_BIN="$CACHE_BASE/bin/caliper-mcp"
 CACHED_ASSETS="$CACHE_BASE/assets"
 
 verify_installed() {
-  [ -f "$CACHE_BASE/.verified" ] && verify_tree "$CACHED_BIN" "$CACHED_ASSETS"
+  [ -f "$CACHE_BASE/.verified" ] && verify_tree "$CACHED_BIN" "$CACHED_ASSETS" "$CHECKSUMS"
 }
 
 if verify_installed; then
@@ -252,7 +271,7 @@ if [ -L "$CONTENT/bin/caliper-mcp" ] || [ ! -f "$CONTENT/bin/caliper-mcp" ] || [
   exit 1
 fi
 chmod +x "$CONTENT/bin/caliper-mcp"
-if ! verify_tree "$CONTENT/bin/caliper-mcp" "$CONTENT/assets"; then
+if ! verify_tree "$CONTENT/bin/caliper-mcp" "$CONTENT/assets" "$CHECKSUMS"; then
   echo "caliper-mcp: extracted binary or assets failed SHA-256 verification for $TARBALL" >&2
   exit 1
 fi

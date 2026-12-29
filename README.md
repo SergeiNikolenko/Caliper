@@ -13,7 +13,7 @@ In Codex Desktop, choose **Add plugin marketplace** with source `SergeiNikolenko
 
 ## Features
 
-- **Blender, USD & DCC scenes:** `.blend` (Blender 2.8–5.x via zero-dependency pure-Go native SDNA parser by default supporting uncompressed, gzip, and zstd `.blend`; optional headless Blender CLI opt-in via `CALIPER_ALLOW_BLENDER_CLI=1` for trusted local `.blend` modifiers, binary `.usdc`/`.usdz`, and `.abc`—on macOS, single-file staged in a private temp directory under a fail-closed default-deny Seatbelt `sandbox-exec` profile; on Linux, script-disabled without an OS filesystem sandbox), ASCII `.usda` / `.usdz` (with `metersPerUnit`, `upAxis`, `xformOpOrder`, and n-gon triangulation), `.glb` / `.gltf` / `.vrm` (glTF 2.0 with offline Draco & Meshopt decoding, animations & clay override), `.fbx`, `.dae`, `.kmz`, `.wrl`, `.x3d`, `.3ds`, `.lwo`, and `.bvh` (motion capture skeletons).
+- **Blender, USD & DCC scenes:** `.blend` (Blender 2.8–5.x via pure-Rust native SDNA parser (`#![forbid(unsafe_code)]`) by default supporting uncompressed, gzip, and zstd `.blend`; optional headless Blender CLI opt-in via `CALIPER_ALLOW_BLENDER_CLI=1` for trusted local `.blend` modifiers, binary `.usdc`/`.usdz`, and `.abc`—on macOS, single-file staged in a private temp directory under a fail-closed default-deny Seatbelt `sandbox-exec` profile; on Linux, script-disabled without an OS filesystem sandbox), ASCII `.usda` / `.usdz` (with `metersPerUnit`, `upAxis`, `xformOpOrder`, and n-gon triangulation), `.glb` / `.gltf` / `.vrm` (glTF 2.0 with offline Draco & Meshopt decoding, animations & clay override), `.fbx`, `.dae`, `.kmz`, `.wrl`, `.x3d`, `.3ds`, `.lwo`, and `.bvh` (motion capture skeletons).
 - **3D printing, mesh, voxel & scan formats:** `.3mf` (Bambu Studio / OrcaSlicer / PrusaSlicer multi-plate instances, part trees, bed substrate & temperatures, filament usage/cost, and embedded `Metadata/plate_N.gcode` layer preview), `.amf` (XML & ZIP), `.gcode` / `.gco` / `.g` & `.bgcode` (Prusa/Orca Binary G-code with CRC32 verification, Deflate/Heatshrink/MeatPack decoding, and interactive layer preview), `.stl`, `.obj` (+ `.mtl` & local textures), `.off` (OFF/COFF), `.ply`, `.vtk`, `.vox` (MagicaVoxel), and `.pcd` / `.pts` (3D point clouds).
 - **CAD & Bazis-Mebelshchik formats:** `.step` / `.stp` / `.iges` / `.igs` / `.brep` / `.brp` (offline OpenCASCADE WASM tessellation under strict CSP), `.3dm` (Rhinoceros 3D via lazy offline `rhino3dm` WASM), `.dxf`, and Bazis-Mebelshchik furniture models (`.js` / `.bscript` deterministic script evaluator with automatic sibling `.csv` cutlist enrichment, `.xml` / `.bxml`, and `.csv` cutlists) with procedural woodgrain/melamine decors, block hierarchy, sheet area & 2800×2070 sheet estimates, 3D edge-banding highlights, and CSV BOM export.
 - **Codex MCP Apps integration:** file viewer entrypoint, side-pane `caliper.open_viewer` tool, thread tab (`3D Workspace`), sidebar app (`Caliper`), bidirectional `observe_viewer` / `control_viewer` (including explicit PNG scene capture), and private chunked binary/WASM streaming outside LLM context.
@@ -23,7 +23,7 @@ In Codex Desktop, choose **Add plugin marketplace** with source `SergeiNikolenko
 ## Supported Platforms & Prerequisites
 
 - **Supported platforms:** macOS (`darwin/arm64`, `darwin/amd64`) and Linux (`linux/amd64`, `linux/arm64`). macOS Finder Reveal / Open With gracefully disables on Linux.
-- **Build prerequisites:** Go 1.25+, Bun 1.2+, and Node.js 20+.
+- **Build prerequisites:** Rust 1.88+ (Edition 2024 / Cargo), Bun 1.2+, and Node.js 20+.
 
 ## Clean Build & Local Install
 
@@ -32,14 +32,15 @@ bash scripts/build.sh
 node scripts/install-local.mjs
 ```
 
-The local QA HTTP harness is excluded from production builds. To run local browser QA with an ephemeral bearer token and strict CSP, build with `go build -tags caliper_dev_http`.
+The local QA HTTP harness is excluded from production builds. To run local browser QA with an ephemeral bearer token and strict CSP, build with `cargo build --release --locked --features dev-http -p caliper-mcp`.
 
 ## Tests
 
 ```bash
-go vet ./...
-go vet -tags caliper_dev_http ./...
-go test -race ./...
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features dev-http -- -D warnings
+cargo test --workspace --locked --offline
+cargo test --workspace --features dev-http --locked --offline
 cd web && bun run typecheck && bun run test
 ```
 
