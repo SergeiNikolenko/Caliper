@@ -82,7 +82,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "caliper-formats"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "csv",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "caliper-macos"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "parking_lot",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "caliper-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "bytes",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "caliper-session"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "caliper-formats",

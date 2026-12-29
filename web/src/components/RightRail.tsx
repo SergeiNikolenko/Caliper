@@ -99,10 +99,10 @@ const RAIL_ITEMS: Array<{
   Icon: typeof LayersIcon;
 }> = [
   { id: 'assembly', label: 'Assembly & plates', Icon: LayersIcon },
-  { id: 'shading', label: 'Display & overlays', hotkey: 'W', Icon: CubeIcon },
+  { id: 'shading', label: 'Display & overlays', Icon: CubeIcon },
   { id: 'section', label: 'Clipping planes', hotkey: 'C', Icon: ScissorsIcon },
   { id: 'measure', label: 'Measure & geometry', hotkey: 'M', Icon: RulerIcon },
-  { id: 'camera', label: 'Camera & export', hotkey: 'O', Icon: CameraIcon },
+  { id: 'camera', label: 'Camera & export', Icon: CameraIcon },
 ];
 
 const BUILD_PLATE_OPTIONS: readonly CodexSelectOption<BuildPlatePreset>[] = [
@@ -155,7 +155,21 @@ export function RightRail(props: RightRailProps) {
       <div className="caliper-top-right-bar">
         {props.leadingControl}
         {props.showTools ? (
-          <div className="caliper-rail" role="toolbar" aria-label="3D inspection tools">
+          <div
+            className="caliper-rail"
+            role="toolbar"
+            aria-orientation="vertical"
+            aria-label="3D inspection tools"
+            onKeyDown={(ev) => {
+              const items = Array.from(ev.currentTarget.querySelectorAll('button'));
+              const index = items.indexOf(ev.target as HTMLButtonElement);
+              if (index < 0) return;
+              const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[ev.key];
+              if (next === undefined) return;
+              ev.preventDefault();
+              items[(next + items.length) % items.length].focus();
+            }}
+          >
             {RAIL_ITEMS.map((item) => {
               const active = activePanel === item.id;
               const Icon = item.Icon;
@@ -167,14 +181,15 @@ export function RightRail(props: RightRailProps) {
                       className="caliper-icon-btn"
                       data-active={active ? 'true' : 'false'}
                       aria-label={item.label}
-                      aria-pressed={active}
+                      aria-expanded={active}
+                      aria-keyshortcuts={item.hotkey}
                       onClick={() => props.onTogglePanel(item.id)}
                     >
                       <Icon size={16} />
                     </button>
                   </Tooltip.Trigger>
                   <Tooltip.Portal>
-                    <Tooltip.Content className="caliper-tooltip" side="bottom" align="end" sideOffset={8}>
+                    <Tooltip.Content className="caliper-tooltip" side="left" sideOffset={10}>
                       <span>{item.label}</span>
                       {item.hotkey ? <kbd className="caliper-kbd">{item.hotkey}</kbd> : null}
                     </Tooltip.Content>

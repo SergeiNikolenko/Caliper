@@ -193,6 +193,12 @@ export class CaliperBridge {
       document.documentElement.dataset.theme = ctx.theme;
       this.themeListener?.(ctx.theme);
     }
+    const bottom = ctx.safeAreaInsets?.bottom;
+    if (typeof bottom === 'number' && Number.isFinite(bottom)) {
+      document.documentElement.style.setProperty('--host-bottom', bottom + 'px');
+    } else if (ctx.displayMode === 'inline' && this.hostDisplayMode === 'fullscreen') {
+      document.documentElement.style.removeProperty('--host-bottom');
+    }
     if (ctx.styles?.variables) {
       applyHostStyleVariables(ctx.styles.variables);
     }
@@ -244,7 +250,7 @@ export class CaliperBridge {
       };
     }
 
-    const app = new App({ name: 'caliper-workspace', version: '0.2.0' }, {}, { autoResize: false });
+    const app = new App({ name: 'caliper-workspace', version: '0.2.1' }, {}, { autoResize: false });
     this.app = app;
 
     app.onhostcontextchanged = (ctx) => this.applyHostContext(ctx);
@@ -741,15 +747,13 @@ export class CaliperBridge {
 
   public async requestDisplayMode(mode: 'inline' | 'fullscreen'): Promise<'inline' | 'fullscreen'> {
     if (this.devMode) {
-      this.hostDisplayMode = mode;
-      this.displayModeListener?.(mode, this.computeCanToggle());
+      this.applyHostContext({ displayMode: mode });
       return mode;
     }
     if (!this.app) return mode;
     const res = await this.app.requestDisplayMode({ mode });
     const resolved = res.mode === 'inline' ? 'inline' : 'fullscreen';
-    this.hostDisplayMode = resolved;
-    this.displayModeListener?.(resolved, this.computeCanToggle());
+    this.applyHostContext({ displayMode: resolved });
     return resolved;
   }
 
