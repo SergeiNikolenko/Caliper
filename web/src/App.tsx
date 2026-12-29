@@ -3,7 +3,7 @@ import { CaliperBridge, decodeBase64 } from './bridge/mcpBridge';
 import { AnnotationLayer, AnnotateToggle, type InitialDraftSeed } from './components/AnnotationLayer';
 import { buildSelectionModelContext, type AnnotationBatchPayload } from './components/annotationContext';
 import { AssemblyDrawer } from './components/AssemblyDrawer';
-import { PauseIcon, PlayIcon } from './components/AtlasIcons';
+import { CubeIcon, PauseIcon, PlayIcon } from './components/AtlasIcons';
 import { CodexCapsule } from './components/CodexCapsule';
 import { CodexSlider } from './components/CodexControls';
 import { EmptyState } from './components/EmptyState';
@@ -1743,21 +1743,22 @@ export function App() {
   }, [selectedPart, loaded]);
 
   const showSelection = Boolean(selectedPart && measureMode === 'off' && viewMode === 'model');
+  const showLayerBar = Boolean(
+    !annotating &&
+    (!isFullscreen || activePanel !== 'assembly') &&
+    viewMode === 'layers' &&
+    activeGcodeData &&
+    (activeGcodeData.layers.length > 1 || activeGcodeData.truncated || loaded?.format !== 'gcode'),
+  );
   useEffect(() => {
-    const dismiss = (event: PointerEvent) => {
-      clearDropHint();
-      if (event.target instanceof Element && !event.target.closest('.caliper-popover, .caliper-rail, [data-radix-popper-content-wrapper]')) {
-        setActivePanel(null);
-      }
-    };
-    window.addEventListener('pointerdown', dismiss, true);
+    window.addEventListener('pointerdown', clearDropHint, true);
     window.addEventListener('dragend', clearDropHint);
     window.addEventListener('drop', clearDropHint);
     window.addEventListener('blur', clearDropHint);
     document.addEventListener('visibilitychange', clearDropHint);
     return () => {
       window.clearTimeout(dragTimer.current);
-      window.removeEventListener('pointerdown', dismiss, true);
+      window.removeEventListener('pointerdown', clearDropHint, true);
       window.removeEventListener('dragend', clearDropHint);
       window.removeEventListener('drop', clearDropHint);
       window.removeEventListener('blur', clearDropHint);
@@ -1838,6 +1839,7 @@ export function App() {
             edgeBandingOverlay={overlays.edgeBanding}
             onEdgeBandingOverlayChange={(v) => { setOverlays((prev) => { const next = { ...prev, edgeBanding: v }; engineRef.current?.setOverlays(next); return next; }); }}
             onExportCutlistCSV={handleExportCutlistCSV}
+            onClose={() => setActivePanel(null)}
           />
         ) : null}
 
@@ -1971,6 +1973,50 @@ export function App() {
                   onToggleIsolate={() => applyIsolatePart(isSelectedPartIsolated ? null : selectedPart.id)}
                   onClear={() => engineRef.current?.selectPart(null)}
                 />
+              ) : showLayerBar && activeGcodeData ? (
+                <div className="caliper-layer-bar" role="toolbar" aria-label="Layer scrubber">
+                  {activeGcodeData.layers.length > 1 ? (
+                    <>
+                      <button
+                        type="button"
+                        className="caliper-icon-btn caliper-selection-tool"
+                        aria-label={gcodePlaying ? 'Pause layers' : 'Play layers'}
+                        onClick={() => setGcodePlaying((p) => !p)}
+                      >
+                        {gcodePlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
+                      </button>
+                      <CodexSlider
+                        ariaLabel="Scrub print layer"
+                        min={1}
+                        max={activeGcodeData.layers.length}
+                        value={Math.min(gcodeLayer, activeGcodeData.layers.length)}
+                        onChange={(l) => { setGcodeLayer(l); engineRef.current?.setGcodeViewState({ maxLayer: l }); }}
+                      />
+                    </>
+                  ) : null}
+                  <span
+                    className="caliper-layer-count tabular"
+                    title={activeGcodeData.truncated ? 'Preview truncated to segment limit' : undefined}
+                  >
+                    {gcodeLayer} / {activeGcodeData.layers.length}
+                    {activeGcodeData.truncated ? <span className="caliper-layer-trunc"> (truncated)</span> : null}
+                  </span>
+                  {loaded.format !== 'gcode' ? (
+                    <>
+                      <span className="caliper-selection-divider" aria-hidden="true" />
+                      <button
+                        type="button"
+                        className="caliper-layer-exit"
+                        aria-label="Return to full 3D model without layers"
+                        title="Return to full 3D model without layers"
+                        onClick={() => { void switchViewMode('model'); }}
+                      >
+                        <CubeIcon size={14} />
+                        <span>Full model</span>
+                      </button>
+                    </>
+                  ) : null}
+                </div>
               ) : (
                 <div className="caliper-dim-pill tabular">
                   <span className="caliper-dim-text">
@@ -1999,28 +2045,10 @@ export function App() {
             </div>
           ) : null}
 
-          {isFullscreen && !annotating && !activePanel && viewMode === 'layers' && activeGcodeData && (activeGcodeData.layers.length > 1 || activeGcodeData.truncated) ? (
-            <div className="caliper-layer-bar" aria-label="Layer scrubber">
-              <button type="button" className="caliper-icon-btn" style={{ width: 24, height: 24 }} aria-label={gcodePlaying ? 'Pause layers' : 'Play layers'} onClick={() => setGcodePlaying((p) => !p)}>
-                {gcodePlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
-              </button>
-              <CodexSlider
-                ariaLabel="Scrub print layer"
-                style={{ width: 150 }}
-                min={1}
-                max={activeGcodeData.layers.length}
-                value={Math.min(gcodeLayer, activeGcodeData.layers.length)}
-                onChange={(l) => { setGcodeLayer(l); engineRef.current?.setGcodeViewState({ maxLayer: l }); }}
-              />
-              <span className="tabular" style={{ fontSize: 12, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-                {gcodeLayer} / {activeGcodeData.layers.length}
-                {activeGcodeData.truncated ? ' (preview truncated)' : ''}
-              </span>
-            </div>
-          ) : null}
-
-          {isFullscreen && !annotating && tabs.length > 0 ? (
+          {!annotating && (loaded || (isFullscreen && tabs.length > 0)) ? (
             <RightRail
+              showTools={isFullscreen && tabs.length > 0}
+              leadingControl={loaded ? <AnnotateToggle active={false} onToggle={toggleAnnotating} /> : null}
               activePanel={activePanel}
               onTogglePanel={(p) => setActivePanel((cur) => (cur === p ? null : p))}
               loaded={loaded}
@@ -2112,7 +2140,6 @@ export function App() {
                 onCopySummary={handleCopySummary}
                 onShareSummary={handleShareSummary}
               />
-              {loaded && !showSelection ? <AnnotateToggle active={false} onToggle={toggleAnnotating} /> : null}
             </div>
           ) : null}
 
@@ -2140,7 +2167,7 @@ export function App() {
               role="alert"
               style={{
                 position: 'absolute',
-                top: 12,
+                top: 56,
                 left: '50%',
                 transform: 'translateX(-50%)',
                 zIndex: 60,

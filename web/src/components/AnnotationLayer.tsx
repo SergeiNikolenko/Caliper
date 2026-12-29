@@ -57,7 +57,7 @@ export function AnnotateToggle({ active, onToggle }: AnnotateToggleProps) {
           </button>
         </Tooltip.Trigger>
         <Tooltip.Portal>
-          <Tooltip.Content className="caliper-tooltip" side="top" align="end" sideOffset={6}>
+          <Tooltip.Content className="caliper-tooltip" side="bottom" align="end" sideOffset={8}>
             <span>
               {active
                 ? 'Click an object to annotate, or drag to select a region. Scroll to zoom or hold Space to orbit.'
