@@ -11,6 +11,8 @@ it('keeps the composer inset across partial host updates and releases it for inl
     expect(root.getPropertyValue('--host-bottom')).toBe('104px');
     bridge['applyHostContext']({ availableDisplayModes: ['inline', 'fullscreen'] });
     expect(root.getPropertyValue('--host-bottom')).toBe('104px');
+    bridge['applyHostContext']({ displayMode: 'inline' });
+    expect(root.getPropertyValue('--host-bottom')).toBe('');
     bridge['applyHostContext']({ displayMode: 'inline', safeAreaInsets: { ...insets, bottom: 0 } });
     expect(root.getPropertyValue('--host-bottom')).toBe('0px');
   } finally {
